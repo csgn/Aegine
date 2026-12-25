@@ -1,0 +1,110 @@
+use engine_core::{FieldType, Value};
+
+use crate::diagnostic::Pos;
+
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct Name {
+    pub(crate) text: String,
+    pub(crate) pos: Pos,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct Expr {
+    pub(crate) kind: ExprKind,
+    pub(crate) pos: Pos,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) enum ExprKind {
+    Literal(Value),
+    Dt,
+    Local(String),
+    Field {
+        component: Name,
+        field: Name,
+    },
+    EventField(Name),
+    Has(Name),
+    /// The target type is `Int` or `Float`.
+    Convert(FieldType, Box<Expr>),
+    Unary(UnaryOp, Box<Expr>),
+    Binary(BinaryOp, Box<Expr>, Box<Expr>),
+}
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum UnaryOp {
+    Neg,
+    Not,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum BinaryOp {
+    Or,
+    And,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct Stmt {
+    pub(crate) kind: StmtKind,
+    pub(crate) pos: Pos,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) enum StmtKind {
+    Let {
+        name: Name,
+        value: Expr,
+    },
+    Assign {
+        component: Name,
+        field: Name,
+        op: Option<BinaryOp>,
+        value: Expr,
+    },
+    If {
+        condition: Expr,
+        then: Vec<Stmt>,
+        otherwise: Vec<Stmt>,
+    },
+    Emit {
+        event: Name,
+        fields: Vec<(Name, Expr)>,
+        broadcast: bool,
+    },
+    Add(Name),
+    Remove(Name),
+    Despawn,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct Declaration {
+    pub(crate) name: Name,
+    pub(crate) fields: Vec<(Name, Value)>,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) enum Trigger {
+    Frame,
+    Event(Name),
+}
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct Rule {
+    /// Also the system name; for a handler it is `on <event>`.
+    pub(crate) name: Name,
+    pub(crate) trigger: Trigger,
+    pub(crate) with: Vec<Name>,
+    pub(crate) without: Vec<Name>,
+    pub(crate) body: Vec<Stmt>,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct Script {
+    pub(crate) components: Vec<Declaration>,
+    pub(crate) events: Vec<Declaration>,
+    pub(crate) rules: Vec<Rule>,
+}
