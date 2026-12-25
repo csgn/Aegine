@@ -17,13 +17,14 @@ Measurements come from [docs/benchmarks.md](docs/benchmarks.md) and from Callgri
 ## Known problems
 
 - [ ] **Some steps cost far more than others, so `MAX_FRAME_STEPS` does not always prevent a long frame.** Known case: `add` or `remove` on entities with hundreds of components (14 s for one frame in an extreme test).
+- [ ] **The limit of work per frame is per rule, not for the whole frame.** Many heavy rules together can still take seconds (200 rules with an `each` over 100,000 entities: 2.6 s).
 - [ ] **The first search of each `each` is not counted as work.** Thousands of different `each` statements in one rule can use gigabytes of memory.
 - [ ] **Stored strings are not limited over several frames.** The limits apply per frame, so many entities with long strings still add up. Sharing strings instead of copying them would solve this.
 - [ ] **Compiling extreme scripts is slow or uses much memory.** Examples: 40,000 locals in one rule, or thousands of rules in a behavior with thousands of required components.
 - [ ] **Under constant overload, entities with high ids never get a turn,** because each frame starts with the lowest id.
 - [ ] **`World::registry` can be replaced from outside,** which breaks existing component ids. Make it read-only.
 
-The first four matter most if the engine runs scripts from untrusted authors.
+The first five matter most if the engine runs scripts from untrusted authors.
 
 ## Project
 

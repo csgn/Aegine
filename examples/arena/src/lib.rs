@@ -145,7 +145,11 @@ impl Arena {
                     "takes too many steps".into()
                 }
                 RuntimeErrorKind::TooManyEntities => "too many entities".into(),
-                other => format!("{other:?}"),
+                RuntimeErrorKind::TooManyEvents => "too many events".into(),
+                RuntimeErrorKind::TooManyEnds => "too many entities ended at once".into(),
+                RuntimeErrorKind::TooManyCommands => "too many changes in one frame".into(),
+                RuntimeErrorKind::BadEventArgs => "the event has other fields".into(),
+                RuntimeErrorKind::Ecs(e) => format!("the engine refused it ({e:?})"),
             };
             format!(
                 "{}:{}: '{}' stopped: {kind}",
@@ -154,6 +158,18 @@ impl Arena {
         };
         let lines = runtime_errors(&self.world).iter().map(line);
         lines.collect::<Vec<_>>().join("\n")
+    }
+
+    /// Whether rules broke this game so much that correct rules cannot repair it.
+    pub fn needs_restart(&self) -> bool {
+        let there = |e: &Entity| {
+            let at = self.world.get::<Position>(*e);
+            at.is_some_and(|at| at.x.is_finite() && at.y.is_finite())
+        };
+        let full = |e: &engine_script::RuntimeError| e.kind == RuntimeErrorKind::TooManyEntities;
+        self.game().is_none()
+            || !self.all("Player").iter().any(there)
+            || runtime_errors(&self.world).iter().any(full)
     }
 
     /// `None` if the rules removed it.

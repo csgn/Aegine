@@ -52,13 +52,14 @@
   .marks { display: flex; gap: .3rem; }
   .marks i { width: 1.05rem; height: 1.05rem; border-radius: 50%; border: 3px solid var(--ink); }
   .marks i.on { background: var(--yellow); }
-  .actions { display: flex; gap: .5rem; margin-left: auto; }
+  .actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-left: auto; }
   #show-rules { display: none; }
 
   .stage { position: relative; flex: 1; min-height: 0; touch-action: none; user-select: none; -webkit-user-select: none; }
   canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
   .hint { display: none; }
   .notice {
+    max-height: 100%; overflow: auto;
     position: absolute; inset: 0; margin: auto;
     width: min(24rem, 92%); height: fit-content;
     background: var(--yellow); padding: 1.4rem 1.5rem 1.5rem;
@@ -69,7 +70,7 @@
   .notice button:hover { background: var(--court); border-color: var(--court); }
 
   .rules { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--chalk); }
-  .rules header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 1rem 1rem .75rem; }
+  .rules header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem 1rem; padding: 1rem 1rem .75rem; }
   .rules h2 { font: 700 1.6rem/1 var(--display); margin: 0; }
   .paper { flex: 1; min-height: 8rem; display: grid; grid-template-columns: auto minmax(0, 1fr); font: .8125rem/1.5 var(--code); }
   #lines { margin: 0; padding: .5rem .6rem; overflow: hidden; text-align: right; color: #5b6190; font: inherit; }
@@ -92,12 +93,15 @@
     .game { padding: .75rem; }
     .board { flex-wrap: wrap; justify-content: space-between; gap: .5rem 1rem; }
     .count output { font-size: 2rem; }
-    .actions { margin: 0; width: 100%; }
-    .actions button { flex: 1; }
+    .board .actions { margin: 0; width: 100%; }
+    .board .actions button { flex: 1; padding-inline: .4rem; }
     #show-rules { display: block; }
     .rules { display: none; }
     .editing .rules { display: flex; height: 58%; position: fixed; inset: auto 0 0; border-top: 2px solid var(--ink); }
     .editing .game { height: 42%; }
+    .editing .notice { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: .6rem .8rem; }
+    .editing .notice h1 { font-size: 1.4rem; margin: 0; }
+    .editing .notice p { display: none; }
     /* On touch screens the iPhone zooms into smaller text. */
     .paper { font-size: 1rem; }
   }
@@ -105,8 +109,13 @@
     body:not(.editing) .hint { display: block; position: absolute; inset: auto 0 12%; text-align: center; margin: 0; pointer-events: none; }
   }
   @media (max-height: 30rem) and (max-width: 60rem) {
-    .actions { width: auto; }
-    .board { flex-wrap: nowrap; margin-bottom: .4rem; }
+    .board .actions { width: auto; }
+    .board { margin-bottom: .4rem; }
+  }
+  @media (max-width: 60rem) and (orientation: landscape) {
+    .editing .game { width: 50%; height: 100%; }
+    .editing .rules { inset: 0 0 0 50%; height: 100%; border: 0; }
+    .editing .rules header { padding: .5rem 1rem; }
   }
 </style>
 </head>
@@ -135,7 +144,10 @@
 <aside class="rules" aria-label="Rules">
   <header>
     <h2>Rules of the game</h2>
-    <button id="reset">Reset rules</button>
+    <div class="actions">
+      <button id="bring-back" hidden>Bring back my rules</button>
+      <button id="reset">Reset rules</button>
+    </div>
   </header>
   <div class="paper">
     <pre id="lines" aria-hidden="true"></pre>
@@ -160,14 +172,17 @@ let engine, compiled;
 
 function write(text) {
   const bytes = new TextEncoder().encode(text);
-  const at = engine.arena_text(bytes.length);
+  const at = address(engine.arena_text(bytes.length));
   new Uint8Array(engine.memory.buffer, at, bytes.length).set(bytes);
 }
 
 function message() {
-  const bytes = new Uint8Array(engine.memory.buffer, engine.arena_message(), engine.arena_message_len());
+  const bytes = new Uint8Array(engine.memory.buffer, address(engine.arena_message()), engine.arena_message_len());
   return new TextDecoder().decode(bytes);
 }
+
+/** WebAssembly gives addresses above 2 GB as negative numbers. */
+const address = (at) => at >>> 0;
 
 /** Loads rules. Returns their errors, or nothing if they are fine. */
 function load(text) {
@@ -235,7 +250,7 @@ async function recover(error) {
   try {
     await boot();
     crashed = false;
-    pause(false);
+    due = 0;
     tell("bad", "These rules stopped the engine, so the original ones are running. Your text is still here. Change it to try again.");
     checked = Infinity;
   } catch (again) {
@@ -254,7 +269,8 @@ function notice(title, text, button) {
   $("notice-text").textContent = text;
   $("go").textContent = button;
   $("notice").hidden = false;
-  $("go").focus({ preventScroll: true });
+  // Someone who is writing goes on writing.
+  if (document.activeElement !== editor) $("go").focus({ preventScroll: true });
 }
 
 function end() {
@@ -320,7 +336,7 @@ document.addEventListener("visibilitychange", letGo);
 editor.addEventListener("focus", letGo);
 
 stage.addEventListener("pointerdown", (e) => {
-  if (e.target.closest(".notice") || drag) return;
+  if (e.target.closest(".notice") || drag || e.button !== 0) return;
   if (document.activeElement === editor) editor.blur();
   stage.setPointerCapture(e.pointerId);
   drag = { id: e.pointerId, fromX: e.clientX, fromY: e.clientY, x: 0, y: 0 };
@@ -361,7 +377,7 @@ function draw(now) {
   pen.setTransform(scale, 0, 0, scale, width / 2, middle);
   drawCourt();
 
-  const at = engine.arena_draw();
+  const at = address(engine.arena_draw());
   const all = new Float32Array(engine.memory.buffer, at, engine.arena_draw_len());
   const count = Math.min(all.length, MOST * 5);
   let px = 0, py = 0;
@@ -468,7 +484,9 @@ function showCounts() {
 
 // ---- The rules ----
 
-let timer = 0, checked = -Infinity, told = "", mine = null;
+let timer = 0, checked = -Infinity, told = "";
+/** What was in the editor before a reset. */
+let mine = null;
 
 /** Shows how the rules are doing. Errors look like "12:5: what is wrong". */
 function tell(kind, text, errors = "") {
@@ -503,23 +521,27 @@ function numberLines(wrong) {
   if (numbered === count + ":" + [...wrong]) return;
   numbered = count + ":" + [...wrong];
   const parts = [];
+  let plain = "";
   for (let i = 1; i <= count; i++) {
     if (wrong.has(i)) {
       const mark = document.createElement("b");
       mark.textContent = i;
-      parts.push(mark, "\n");
+      parts.push(plain, mark);
+      plain = "\n";
     } else {
-      parts.push(i + "\n");
+      plain += i + "\n";
     }
   }
   // Room for the scroll bar of the text.
-  lines.replaceChildren(...parts, "\n\n");
+  lines.replaceChildren(...parts, plain + "\n\n");
   lines.scrollTop = editor.scrollTop;
 }
 
 function goTo(line, column) {
-  const before = editor.value.split("\n").slice(0, line - 1).join("\n").length + (line > 1 ? 1 : 0);
-  const at = Math.min(before + column - 1, editor.value.length);
+  const all = editor.value.split("\n");
+  const before = all.slice(0, line - 1).join("\n").length + (line > 1 ? 1 : 0);
+  // Columns count characters, but some characters have two places in a text here.
+  const at = before + [...(all[line - 1] || "")].slice(0, column - 1).join("").length;
   editor.focus();
   editor.setSelectionRange(at, at);
   const height = parseFloat(getComputedStyle(editor).lineHeight);
@@ -546,13 +568,16 @@ function checkRunning(now) {
   checked = now;
   engine.arena_errors();
   const errors = message();
-  if (errors) tell("bad", "These rules run, but some stopped:", errors);
-  else tell("", "These rules are running. Change a number, and the game changes at once.");
+  if (engine.arena_needs_restart()) {
+    tell("bad", "This game cannot go on: the player or the game is gone, or there are too many entities. Correct the rules if needed, then press Restart.", errors);
+  } else if (errors) {
+    tell("bad", "These rules run, but some stopped:", errors);
+  } else {
+    tell("", "These rules are running. Change a number and watch the game. What is set at the start changes after a restart.");
+  }
 }
 
 editor.addEventListener("input", () => {
-  mine = null;
-  $("reset").textContent = "Reset rules";
   clearTimeout(timer);
   timer = setTimeout(apply, 400);
   numberLines(new Set());
@@ -560,15 +585,23 @@ editor.addEventListener("input", () => {
 });
 editor.addEventListener("scroll", () => { lines.scrollTop = editor.scrollTop; });
 
-$("reset").onclick = () => {
-  const text = mine === null ? originalRules() : mine;
-  mine = mine === null ? editor.value : null;
-  $("reset").textContent = mine === null ? "Reset rules" : "Bring back my rules";
+function replaceRules(text) {
+  const before = editor.value;
   editor.value = text;
+  if (before === text) return apply();
+  mine = before === originalRules() ? null : before;
+  $("bring-back").hidden = mine === null;
   clearTimeout(timer);
   told = "";
   apply();
+}
+
+$("reset").onclick = () => {
+  replaceRules(originalRules());
+  // The old rules may have broken this game.
+  if (!ended) newGame();
 };
+$("bring-back").onclick = () => replaceRules(mine);
 
 $("show-rules").onclick = () => {
   const on = document.body.classList.toggle("editing");

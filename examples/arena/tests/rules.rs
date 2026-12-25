@@ -200,3 +200,17 @@ fn the_same_seed_gives_the_same_game() {
     assert_eq!(play(1), play(1));
     assert_ne!(play(1), play(2));
 }
+
+#[test]
+fn an_edit_of_the_waves_does_not_skip_one() {
+    let mut arena = start(1);
+    for pause in ["0.3", "0.2", "0.1"] {
+        let edited = RULES.replace("wait 0.4", &format!("wait {pause}"));
+        assert_ne!(edited, RULES);
+        arena.load(&edited).unwrap();
+        for _ in 0..SECOND {
+            arena.step(0.0, 0.0);
+        }
+        assert_eq!(arena.game().unwrap().wave, 1);
+    }
+}

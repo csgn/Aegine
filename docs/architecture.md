@@ -426,7 +426,7 @@ Run a schedule only with the world its scripts were compiled for.
 | `examples/arena/arena.script` | The rules of the sample game |
 | `examples/arena/src/web.rs`, `page.html` | The engine in a web page |
 
-All paths are under `crates/`. Tests in each crate's `tests/` folder double as usage examples; `engine-script/tests/game.rs` runs complete scenarios.
+Paths without `examples/` are under `crates/`. Tests in each crate's `tests/` folder double as usage examples; `engine-script/tests/game.rs` runs complete scenarios.
 
 To check a change:
 

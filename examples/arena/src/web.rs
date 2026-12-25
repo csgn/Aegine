@@ -100,6 +100,11 @@ pub extern "C" fn arena_step(move_x: f64, move_y: f64) {
     });
 }
 
+#[no_mangle]
+pub extern "C" fn arena_needs_restart() -> bool {
+    page(|p| p.arena.as_ref().is_some_and(Arena::needs_restart))
+}
+
 /// Updates the list of what to draw. See `Arena::draw`.
 #[no_mangle]
 pub extern "C" fn arena_draw() -> *const f32 {

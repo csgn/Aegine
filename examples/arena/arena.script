@@ -12,7 +12,7 @@ component Walk { speed = 7.0 }
 component Gun { delay = 0.25, range = 11.0 }
 component Shield { left = 0.0 }
 component Bullet { damage = 1 }
-component Enemy { speed = 2.5 }
+component Enemy { speed = 2.3, haste = 0.0 }
 component Dead {}
 
 event hit { amount = 1 }
@@ -26,6 +26,7 @@ event lose {}
 // Runs once: the Game has no Waves only in the first frame.
 rule setup for Game without Waves {
     add Waves { seed = Game.seed }
+    Game.wave = 1
     spawn {
         Player, Position, Body { kind = 0, radius = 0.6 },
         Health { value = 5, max = 5 }, Walk, Gun, Shield
@@ -114,8 +115,8 @@ rule chase for Enemy, Position {
         let dy = p.Position.y - Position.y
         let far = sqrt(dx * dx + dy * dy)
         if far > 0.5 {
-            Position.x += dx / far * Enemy.speed * dt
-            Position.y += dy / far * Enemy.speed * dt
+            Position.x += dx / far * (Enemy.speed + Enemy.haste) * dt
+            Position.y += dy / far * (Enemy.speed + Enemy.haste) * dt
         }
     }
 }
@@ -210,7 +211,6 @@ behavior Waves { seed = 1, side = 0.0, along = 0.0, x = 0.0, y = 0.0, left = 0, 
 
     fiber run without Dead {
         while true {
-            Game.wave += 1
             wait 1.0
             Waves.left = 3 + Game.wave * 3
             Waves.haste = float(Game.wave) * 0.12
@@ -232,18 +232,18 @@ behavior Waves { seed = 1, side = 0.0, along = 0.0, x = 0.0, y = 0.0, left = 0, 
                 if Game.wave >= 4 and Waves.left % 5 == 0 {
                     // Slow and tough
                     spawn {
-                        Enemy { speed = 1.6 + Waves.haste }, Position { x = Waves.x, y = Waves.y },
+                        Enemy { speed = 1.6, haste = Waves.haste }, Position { x = Waves.x, y = Waves.y },
                         Body { kind = 3, radius = 0.95 }, Health { value = 8, max = 8 }
                     }
                 } else if Game.wave >= 2 and Waves.left % 3 == 0 {
                     // Fast and weak
                     spawn {
-                        Enemy { speed = 4.0 + Waves.haste }, Position { x = Waves.x, y = Waves.y },
+                        Enemy { speed = 4.0, haste = Waves.haste }, Position { x = Waves.x, y = Waves.y },
                         Body { kind = 2, radius = 0.4 }, Health { value = 1, max = 1 }
                     }
                 } else {
                     spawn {
-                        Enemy { speed = 2.3 + Waves.haste }, Position { x = Waves.x, y = Waves.y },
+                        Enemy { haste = Waves.haste }, Position { x = Waves.x, y = Waves.y },
                         Body { kind = 1, radius = 0.55 }, Health { value = 2, max = 2 }
                     }
                 }
@@ -253,6 +253,7 @@ behavior Waves { seed = 1, side = 0.0, along = 0.0, x = 0.0, y = 0.0, left = 0, 
             wait until Waves.alive == 0
             broadcast wave_done
             wait 1.0
+            Game.wave += 1
         }
     }
 }

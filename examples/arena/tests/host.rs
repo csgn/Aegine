@@ -157,3 +157,39 @@ fn errors_tell_where() {
     assert!(errors.starts_with("12:37: "), "{errors}");
     assert!(errors.contains("fail"), "{errors}");
 }
+
+#[test]
+fn tells_when_only_a_restart_helps() {
+    for (rules, broken) in [
+        ("", false),
+        ("rule fail for Game { Game.score = 1 / 0 }", false),
+        ("rule gone for Player { despawn }", true),
+        ("rule gone for Game { despawn }", true),
+        (
+            "rule nan for Player, Position { Position.x = 0.0 / 0.0 }",
+            true,
+        ),
+        ("rule many for Position { spawn { Position } }", true),
+    ] {
+        let mut arena = started(rules);
+        for _ in 0..20 {
+            arena.step(0.0, 0.0);
+        }
+        assert_eq!(arena.needs_restart(), broken, "{rules}");
+    }
+}
+
+#[test]
+fn errors_use_plain_words() {
+    // Together, the entities broadcast more events than one frame may have.
+    let mut arena = started(
+        "event e {}
+        fiber fill for Game { while Game.score < 1000 { spawn { Position } Game.score += 1 } }
+        rule many for Position { each p for Position { broadcast e } }",
+    );
+    for _ in 0..3 {
+        arena.step(0.0, 0.0);
+    }
+    let errors = arena.errors();
+    assert!(errors.contains("stopped: too many events"), "{errors}");
+}
