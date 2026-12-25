@@ -26,4 +26,3 @@ The first four matter most if the engine runs scripts from untrusted authors.
 ## Project
 
 - [ ] **Choose a license.** Without one, others may not use the code.
-- [ ] **Run tests, Clippy and the WebAssembly build automatically** for every push.

@@ -41,6 +41,7 @@ Notable changes to Aegine, newest first. The format follows [Keep a Changelog](h
 
 - `aegine-mcp`, which lets Claude Code and other MCP clients inspect a world, change it, run frames and load scripts. The crate `engine-mcp` adds the same to your own program. See [Connecting AI assistants](docs/mcp.md).
 - `engine-bench`, which reports time, memory use and the slowest systems.
+- Tests, formatting, Clippy and the WebAssembly build are checked on GitHub after every push.
 - README, architecture overview, changelog and to-do list.
 
 ### Changed
