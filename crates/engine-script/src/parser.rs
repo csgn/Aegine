@@ -524,6 +524,8 @@ impl Parser {
             StmtKind::While { condition, body }
         } else if self.eat("with") {
             self.with()?
+        } else if self.eat("each") {
+            self.each()?
         } else if self.is("event") {
             return Err(Diagnostic::new(pos, "event fields are read-only"));
         } else {
@@ -548,6 +550,17 @@ impl Parser {
             } else {
                 Vec::new()
             },
+        })
+    }
+
+    fn each(&mut self) -> Result<StmtKind, Diagnostic> {
+        let name = self.name()?;
+        self.expect("for")?;
+        Ok(StmtKind::Each {
+            name,
+            with: self.names()?,
+            without: self.without()?,
+            body: self.block()?,
         })
     }
 

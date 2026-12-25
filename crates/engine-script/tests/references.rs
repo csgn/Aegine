@@ -1,8 +1,8 @@
 mod common;
 
-use common::{id, load, spawn};
+use common::{id, load, only_error, spawn};
 use engine_core::{Entity, Schedule, Value, World};
-use engine_script::runtime_errors;
+use engine_script::{runtime_errors, RuntimeErrorKind};
 
 const GUN: &str = "component Gun { target = none } component H { hp = 10, by = none }
     event hit { amount = 1, by = none }
@@ -118,4 +118,87 @@ fn with_self_gives_access_to_an_optional_component() {
     s.step(&mut w, 0.1);
     let n = |e| w.get_field(e, id(&w, "A"), "n").unwrap();
     assert_eq!((n(a), n(b)), (Value::Int(5), Value::Int(-1)));
+}
+
+#[test]
+fn each_visits_matches_in_id_order_including_self() {
+    let (mut w, mut s) = load(
+        "component A { digit = 0, sum = 0 } component Sum {} component Skip {}
+         rule r for A, Sum { each e for A without Skip { A.sum = A.sum * 10 + e.A.digit } }",
+    );
+    let es = [1, 2, 3, 4].map(|digit| {
+        let e = spawn(&mut w, &["A"]);
+        w.set_field(e, id(&w, "A"), "digit", Value::Int(digit))
+            .unwrap();
+        e
+    });
+    w.add(es[1], id(&w, "Sum")).unwrap();
+    w.add(es[2], id(&w, "Skip")).unwrap();
+    s.step(&mut w, 0.1);
+    assert_eq!(w.get_field(es[1], id(&w, "A"), "sum"), Ok(Value::Int(124)));
+}
+
+#[test]
+fn nested_each_visits_every_pair() {
+    let (mut w, mut s) = load(
+        "component A { n = 0 } component Go {}
+         rule r for A, Go { each a for A { each b for A { A.n += 1 } } }",
+    );
+    let e = spawn(&mut w, &["A", "Go"]);
+    spawn(&mut w, &["A"]);
+    spawn(&mut w, &["A"]);
+    s.step(&mut w, 0.1);
+    assert_eq!(w.get_field(e, id(&w, "A"), "n"), Ok(Value::Int(9)));
+}
+
+#[test]
+fn a_long_each_is_not_an_endless_loop() {
+    let (mut w, mut s) =
+        load("component N { n = 0 } component B {} rule r for N { each e for B { N.n += 1 } }");
+    let e = spawn(&mut w, &["N"]);
+    for _ in 0..20_000 {
+        spawn(&mut w, &["B"]);
+    }
+    s.step(&mut w, 0.1);
+    assert_eq!(w.get_field(e, id(&w, "N"), "n"), Ok(Value::Int(20_000)));
+    assert!(runtime_errors(&w).is_empty());
+}
+
+#[test]
+fn an_endless_loop_around_each_is_stopped() {
+    for others in [0, 3] {
+        let (mut w, mut s) =
+            load("component A {} component B {} fiber f for A { while true { each e for B { } } }");
+        spawn(&mut w, &["A"]);
+        for _ in 0..others {
+            spawn(&mut w, &["B"]);
+        }
+        s.step(&mut w, 0.1);
+        s.step(&mut w, 0.1);
+        let kind = if others == 0 {
+            RuntimeErrorKind::TooManySteps
+        } else {
+            RuntimeErrorKind::TooManyFrameSteps
+        };
+        assert_eq!(only_error(&w), ("f".into(), kind, 1));
+    }
+}
+
+#[test]
+fn hitting_two_targets_at_once_is_safe() {
+    let (mut w, mut s) = load(
+        "component Bullet {} component H { hp = 3 } event hit {}
+         rule collide for Bullet { each e for H { emit hit to e despawn } }
+         on hit for H { H.hp -= 1 }",
+    );
+    let bullet = spawn(&mut w, &["Bullet"]);
+    let hs = [spawn(&mut w, &["H"]), spawn(&mut w, &["H"])];
+    s.step(&mut w, 0.1);
+    s.step(&mut w, 0.1);
+    assert!(!w.is_alive(bullet));
+    assert_eq!(
+        hs.map(|e| w.get_field(e, id(&w, "H"), "hp").unwrap()),
+        [Value::Int(2), Value::Int(2)]
+    );
+    assert!(runtime_errors(&w).is_empty());
 }

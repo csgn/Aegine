@@ -20,6 +20,19 @@ pub(crate) enum Op {
         without: Vec<Name>,
         otherwise: usize,
     },
+    /// Starts a loop over the entities that match.
+    EachStart {
+        with: Vec<Name>,
+        without: Vec<Name>,
+        pos: Pos,
+    },
+    /// Adds the loop's next entity as a local, or ends the loop and continues
+    /// at `end`.
+    EachNext {
+        name: String,
+        end: usize,
+        pos: Pos,
+    },
     /// Stops for a number of seconds.
     Wait(Expr),
     /// Stops until the condition is true.
@@ -33,6 +46,7 @@ impl Op {
             Op::Do(stmt) => Some(stmt.pos),
             Op::JumpIfNot(e, _) | Op::Wait(e) | Op::WaitUntil(e) => Some(e.pos),
             Op::Bind { target, .. } => Some(target.pos),
+            Op::EachStart { pos, .. } | Op::EachNext { pos, .. } => Some(*pos),
             Op::Jump(_) | Op::KeepLocals(_) => None,
         }
     }
@@ -48,7 +62,7 @@ impl Op {
                 without,
                 ..
             } => target.cost() + with.len() + without.len(),
-            Op::Jump(_) | Op::KeepLocals(_) => 0,
+            Op::EachStart { .. } | Op::EachNext { .. } | Op::Jump(_) | Op::KeepLocals(_) => 0,
             Op::Do(stmt) => match &stmt.kind {
                 StmtKind::Let { value, .. } | StmtKind::Assign { value, .. } => value.cost(),
                 StmtKind::Emit { fields: f, to, .. } => {
@@ -154,6 +168,28 @@ impl Lowering {
                 self.ops.push(Op::Jump(start));
                 self.land(start);
             }
+            StmtKind::Each {
+                name,
+                with,
+                without,
+                body,
+            } => {
+                let pos = stmt.pos;
+                self.ops.push(Op::EachStart {
+                    with: with.clone(),
+                    without: without.clone(),
+                    pos,
+                });
+                let next = self.ops.len();
+                self.ops.push(Op::EachNext {
+                    name: name.text.clone(),
+                    end: 0,
+                    pos,
+                });
+                self.bound_block(body);
+                self.ops.push(Op::Jump(next));
+                self.land(next);
+            }
             StmtKind::Wait(seconds) => self.ops.push(Op::Wait(seconds.clone())),
             StmtKind::WaitUntil(condition) => self.ops.push(Op::WaitUntil(condition.clone())),
             _ => {
@@ -175,7 +211,10 @@ impl Lowering {
     fn land(&mut self, from: usize) {
         let here = self.ops.len();
         match &mut self.ops[from] {
-            Op::JumpIfNot(_, to) | Op::Jump(to) | Op::Bind { otherwise: to, .. } => *to = here,
+            Op::JumpIfNot(_, to)
+            | Op::Jump(to)
+            | Op::Bind { otherwise: to, .. }
+            | Op::EachNext { end: to, .. } => *to = here,
             other => unreachable!("{other:?} does not jump"),
         }
     }
@@ -203,6 +242,8 @@ mod tests {
                 },
                 Op::JumpIfNot(_, to) => format!("unless -> {to}"),
                 Op::Bind { otherwise, .. } => format!("bind -> {otherwise}"),
+                Op::EachStart { .. } => "each".into(),
+                Op::EachNext { end, .. } => format!("next -> {end}"),
                 Op::Jump(to) => format!("goto {to}"),
                 Op::KeepLocals(n) => format!("keep {n}"),
                 Op::Wait(_) => "wait".into(),
@@ -247,6 +288,14 @@ mod tests {
         assert_eq!(
             list("rule r for A { with self as t for A { despawn } else { add A } remove A }"),
             ["bind -> 4", "despawn", "keep 0", "goto 5", "add", "remove"]
+        );
+    }
+
+    #[test]
+    fn lowers_each_to_a_loop() {
+        assert_eq!(
+            list("rule r for A { each e for A { let b = e } despawn }"),
+            ["each", "next -> 5", "let", "keep 0", "goto 1", "despawn"]
         );
     }
 }

@@ -269,6 +269,15 @@ impl<'a> Checker<'a> {
                 self.bound_block(name, with, then);
                 self.block(otherwise);
             }
+            StmtKind::Each {
+                name,
+                with,
+                without,
+                body,
+            } => {
+                self.filter(with, without);
+                self.bound_block(name, with, body);
+            }
         }
     }
 
@@ -808,6 +817,32 @@ mod tests {
             assert_eq!(errors(&format!("{REFS}{body}")), [want], "{body}");
         }
         let valid = "fiber f for P { with P.t as t for P without D { t.P.x += P.x P.t = t } else { wait 1.0 } }";
+        assert_eq!(errors(&format!("{REFS}{valid}")), [""; 0]);
+    }
+
+    #[test]
+    fn each_blocks_are_checked() {
+        for (body, want) in [
+            (
+                "rule r for P { each e for Nope { } }",
+                "2:27: unknown component 'Nope'",
+            ),
+            (
+                "rule r for P { each e for D { P.x = e.P.x } }",
+                "2:39: 'P' is not in the 'for' list of 'e'",
+            ),
+            (
+                "rule r for P { each e for D { } P.t = e }",
+                "2:39: unknown name 'e'",
+            ),
+            (
+                "fiber f for P { each e for D { wait until true } }",
+                "2:32: 'wait' is not available inside 'with' or 'each'",
+            ),
+        ] {
+            assert_eq!(errors(&format!("{REFS}{body}")), [want], "{body}");
+        }
+        let valid = "rule r for P { each e for P without D { each f for P { if e != f { e.P.x = f.P.x } } } }";
         assert_eq!(errors(&format!("{REFS}{valid}")), [""; 0]);
     }
 }

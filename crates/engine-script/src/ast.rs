@@ -120,6 +120,13 @@ pub(crate) enum StmtKind {
         then: Vec<Stmt>,
         otherwise: Vec<Stmt>,
     },
+    /// Runs `body` with `name` bound to each match in turn.
+    Each {
+        name: Name,
+        with: Vec<Name>,
+        without: Vec<Name>,
+        body: Vec<Stmt>,
+    },
 }
 
 /// A component to add and the fields that differ from its defaults.

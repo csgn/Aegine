@@ -117,6 +117,9 @@ pub(crate) struct Usage {
     commands: usize,
     /// Where each queued command comes from.
     queued: Vec<Pos>,
+    /// What each `EachStart` op matches, by its index. It stays the same while
+    /// the rule runs, because changes to components are queued.
+    matches: BTreeMap<usize, Rc<[Entity]>>,
 }
 
 /// A rule as the schedule runs it.
@@ -275,6 +278,9 @@ pub(crate) struct Frame {
     /// Index of the next op.
     at: usize,
     locals: Vec<(String, Value)>,
+    /// The `each` loops being run, innermost last: the entities and how many
+    /// of them are done.
+    loops: Vec<(Rc<[Entity]>, usize)>,
 }
 
 /// Why a body stopped.
@@ -303,14 +309,15 @@ impl Body<'_> {
     /// Continues at `frame.at` until a wait or the end of the body.
     pub(crate) fn run(&mut self, system: &RuleSystem) -> Result<Outcome, Failure> {
         self.usage.steps += 1;
-        let limit = self.usage.steps + MAX_STEPS;
+        let mut limit = self.usage.steps + MAX_STEPS;
         let mut pos = Pos { line: 1, column: 1 };
         while let Some(op) = system.code.get(self.frame.at) {
             pos = op.pos().unwrap_or(pos);
             if self.usage.steps >= limit {
                 return Err((pos, RuntimeErrorKind::TooManySteps));
             }
-            self.usage.steps += system.costs[self.frame.at];
+            let at = self.frame.at;
+            self.usage.steps += system.costs[at];
             self.frame.at += 1;
             match op {
                 Op::Do(stmt) => self.stmt(stmt)?,
@@ -329,6 +336,35 @@ impl Body<'_> {
                     Some(e) if self.matches(e, with, without)? => self.bind(name, e),
                     _ => self.frame.at = *otherwise,
                 },
+                Op::EachStart { with, without, .. } => {
+                    let entities = match self.usage.matches.get(&at) {
+                        Some(entities) => Rc::clone(entities),
+                        None => {
+                            let with = component_ids(self.world, with)?;
+                            let without = component_ids(self.world, without)?;
+                            let entities: Rc<[Entity]> = self.world.query(&with, &without).into();
+                            self.usage.matches.insert(at, Rc::clone(&entities));
+                            entities
+                        }
+                    };
+                    self.frame.loops.push((entities, 0));
+                }
+                Op::EachNext { name, end, .. } => {
+                    let (entities, done) = self.frame.loops.last_mut().expect("a loop is running");
+                    if let Some(&e) = entities.get(*done) {
+                        *done += 1;
+                        self.bind(name, e);
+                        // The loop ends by itself, so only the limit for the
+                        // whole rule applies to it.
+                        if self.usage.steps >= MAX_FRAME_STEPS {
+                            return Err((pos, RuntimeErrorKind::TooManyFrameSteps));
+                        }
+                        limit = self.usage.steps + MAX_STEPS;
+                    } else {
+                        self.frame.loops.pop();
+                        self.frame.at = *end;
+                    }
+                }
                 Op::Jump(to) => self.frame.at = *to,
                 Op::KeepLocals(n) => self.frame.locals.truncate(*n),
                 Op::Wait(seconds) => {
@@ -387,6 +423,7 @@ impl Body<'_> {
             StmtKind::If { .. }
             | StmtKind::While { .. }
             | StmtKind::With { .. }
+            | StmtKind::Each { .. }
             | StmtKind::Wait(_)
             | StmtKind::WaitUntil(_) => unreachable!("lowered to other ops"),
             StmtKind::Emit {
