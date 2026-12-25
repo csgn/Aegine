@@ -34,6 +34,7 @@ Notable changes to Aegine, newest first. The format follows [Keep a Changelog](h
 - `ScriptFile::load_again`, which loads a file that did not change.
 - `check_script`, which finds the errors in a script without loading it, and `script_text`, which returns its source.
 - A [guide to the language](crates/engine-script/LANGUAGE.md), also available as `LANGUAGE`. Tests compile its examples.
+- `sqrt(x)`, the square root. `sqrt` is now a reserved word.
 - `event_schemas`, `script_names`, `script_name` and `waiting_scripts`, which tell what is loaded into a world.
 - Limits on steps, queued changes, events and entities, reported through `runtime_errors`.
 
