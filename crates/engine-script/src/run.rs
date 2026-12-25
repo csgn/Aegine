@@ -1,6 +1,10 @@
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
+use std::rc::Rc;
 
-use engine_core::{Commands, ComponentId, EcsError, Entity, FieldType, Schedule, Value, World};
+use engine_core::{
+    Commands, ComponentId, EcsError, Entity, Event, FieldType, Schedule, Schema, Value, World,
+};
 
 use crate::ast::*;
 use crate::diagnostic::Pos;
@@ -61,16 +65,20 @@ fn report(world: &mut World, rule: &Rule, (pos, kind): Failure, entity: Option<E
 /// A checked script, ready to run.
 pub struct Program {
     pub(crate) rules: Vec<Rule>,
+    /// The declared events, by name.
+    pub(crate) events: BTreeMap<String, Schema>,
 }
 
 impl Program {
     /// Adds every rule to `schedule` as a system, in source order. Step that
     /// schedule only with the world the script was compiled for.
     pub fn install(self, schedule: &mut Schedule) {
+        let events = Rc::new(self.events);
         for rule in self.rules {
+            let events = Rc::clone(&events);
             let name = rule.name.text.clone();
             schedule.add(&name, move |w: &mut World, c: &mut Commands, dt: f64| {
-                if let Err(failure) = run_rule(&rule, w, c, dt) {
+                if let Err(failure) = run_rule(&rule, &events, w, c, dt) {
                     report(w, &rule, failure, None);
                 }
             });
@@ -83,16 +91,19 @@ type Failure = (Pos, RuntimeErrorKind);
 /// Fails only if the rule cannot run at all.
 fn run_rule(
     rule: &Rule,
+    events: &BTreeMap<String, Schema>,
     world: &mut World,
     commands: &mut Commands,
     dt: f64,
 ) -> Result<(), Failure> {
     let with = component_ids(world, &rule.with)?;
     let without = component_ids(world, &rule.without)?;
-    for entity in world.query(&with, &without) {
+    let mut run = |world: &mut World, entity, event: Option<(&Schema, &[Value])>| {
         let mut body = Body {
             world,
             commands,
+            events,
+            event,
             dt,
             entity,
             locals: Vec::new(),
@@ -100,8 +111,39 @@ fn run_rule(
         if let Err(failure) = body.block(&rule.body) {
             report(world, rule, failure, Some(entity));
         }
+    };
+    let Trigger::Event(name) = &rule.trigger else {
+        for entity in world.query(&with, &without) {
+            run(world, entity, None);
+        }
+        return Ok(());
+    };
+    let schema = &events[&name.text];
+    let received: Vec<Event> = world.events(&name.text).into_iter().cloned().collect();
+    for event in received {
+        if !args_match(schema, &event.args) {
+            let failure = (rule.name.pos, RuntimeErrorKind::BadEventArgs);
+            report(world, rule, failure, event.source);
+            continue;
+        }
+        let mut targets = match event.source {
+            Some(e) => vec![e],
+            None => world.query(&with, &without),
+        };
+        // Dead entities have no components, so this drops them too.
+        targets.retain(|&e| {
+            with.iter().all(|&c| world.has(e, c)) && !without.iter().any(|&c| world.has(e, c))
+        });
+        for entity in targets {
+            run(world, entity, Some((schema, &event.args)));
+        }
     }
     Ok(())
+}
+
+fn args_match(schema: &Schema, args: &[Value]) -> bool {
+    let types = schema.fields.iter().map(|f| f.default.ty());
+    types.eq(args.iter().map(Value::ty))
 }
 
 fn component_ids(world: &World, names: &[Name]) -> Result<Vec<ComponentId>, Failure> {
@@ -117,6 +159,9 @@ fn component_id(world: &World, name: &Name) -> Result<ComponentId, Failure> {
 struct Body<'a> {
     world: &'a mut World,
     commands: &'a mut Commands,
+    events: &'a BTreeMap<String, Schema>,
+    /// Declaration and arguments of the event being handled.
+    event: Option<(&'a Schema, &'a [Value])>,
     dt: f64,
     entity: Entity,
     locals: Vec<(&'a str, Value)>,
@@ -166,7 +211,23 @@ impl<'a> Body<'a> {
                 };
                 self.block(body)?;
             }
-            StmtKind::Emit { .. } => unreachable!("rejected by compile"),
+            StmtKind::Emit {
+                event,
+                fields,
+                broadcast,
+            } => {
+                let schema = &self.events[&event.text];
+                let mut args: Vec<Value> =
+                    schema.fields.iter().map(|f| f.default.clone()).collect();
+                for (name, value) in fields {
+                    args[field_index(schema, name)] = self.eval(value)?;
+                }
+                self.world.emit(Event {
+                    name: event.text.clone(),
+                    args,
+                    source: (!broadcast).then_some(self.entity),
+                });
+            }
             StmtKind::Add(name) => {
                 let id = component_id(self.world, name)?;
                 self.commands.add(self.entity, id);
@@ -204,7 +265,10 @@ impl<'a> Body<'a> {
                 local.expect("checked by compile").1.clone()
             }
             ExprKind::Field { component, field } => self.field(component, field)?,
-            ExprKind::EventField(_) => unreachable!("rejected by compile"),
+            ExprKind::EventField(field) => {
+                let (schema, args) = self.event.expect("checked by compile");
+                args[field_index(schema, field)].clone()
+            }
             ExprKind::Has(name) => {
                 let id = component_id(self.world, name)?;
                 Value::Bool(self.world.has(self.entity, id))
@@ -234,6 +298,12 @@ impl<'a> Body<'a> {
             }
         })
     }
+}
+
+fn field_index(schema: &Schema, field: &Name) -> usize {
+    let mut fields = schema.fields.iter();
+    let index = fields.position(|f| f.name == field.text);
+    index.expect("checked by compile")
 }
 
 /// `compile` rules this out unless a component's `Reflect` implementation

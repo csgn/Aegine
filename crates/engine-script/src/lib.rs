@@ -21,18 +21,16 @@ pub fn compile(src: &str, world: &mut World) -> Result<Program, Vec<Diagnostic>>
     if !errors.is_empty() {
         return Err(errors);
     }
-    if let Some(event) = script.events.first() {
-        let message = "events are not supported yet";
-        return Err(vec![Diagnostic::new(event.name.pos, message)]);
-    }
     for component in script.components {
         world
             .registry
             .register_dynamic(schema(component))
             .expect("names were checked");
     }
+    let events = script.events.into_iter().map(schema);
     Ok(Program {
         rules: script.rules,
+        events: events.map(|s| (s.name.clone(), s)).collect(),
     })
 }
 
