@@ -136,8 +136,8 @@ impl Watches {
         entered.into_iter().flatten().collect()
     }
 
-    pub(crate) fn any_left(&self, id: WatchId) -> bool {
-        self.watches.get(&id).is_some_and(|w| !w.left.is_empty())
+    pub(crate) fn left_count(&self, id: WatchId) -> usize {
+        self.watches.get(&id).map_or(0, |w| w.left.len())
     }
 
     pub(crate) fn pop_left(&mut self, id: WatchId) -> Option<Left> {

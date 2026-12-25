@@ -48,10 +48,32 @@ struct LiveScript {
     name: String,
     index: u32,
     /// `None` until a version without errors was loaded.
-    running: Option<String>,
-    /// The latest source. If it is not running, it had errors.
-    latest: String,
+    running: Option<Rc<Source>>,
+    /// The latest source. If it is not running, it waits.
+    latest: Rc<Source>,
     rules: Vec<LiveRule>,
+}
+
+/// One version of a script. It is parsed only once, although each load can check
+/// it many times.
+struct Source {
+    text: String,
+    script: Result<Script, Diagnostic>,
+}
+
+impl Source {
+    fn new(text: &str) -> Rc<Source> {
+        Rc::new(Source {
+            text: text.to_owned(),
+            script: parse(text),
+        })
+    }
+}
+
+impl PartialEq for Source {
+    fn eq(&self, other: &Self) -> bool {
+        self.text == other.text
+    }
 }
 
 /// Lets a rule go on after its script was replaced.
@@ -125,7 +147,7 @@ pub fn load(
 
 /// Which source of each script to run, in the order of `Live::scripts`. `None`
 /// leaves the script out.
-type Sources = Vec<Option<String>>;
+type Sources = Vec<Option<Rc<Source>>>;
 
 impl Compiled {
     fn load(
@@ -142,58 +164,54 @@ impl Compiled {
                 name: name.to_owned(),
                 index,
                 running: None,
-                latest: String::new(),
+                latest: Source::new(""),
                 rules: Vec::new(),
             });
             // Takes its place in the order, even if it has errors for now.
             schedule.set_group(&group(name), Vec::new());
             self.live.scripts.len() - 1
         });
-        self.live.scripts[loaded].latest = src.to_owned();
-        let (sources, scripts) = self.newest_that_fit(loaded, world)?;
+        self.live.scripts[loaded].latest = Source::new(src);
+        let sources = self.newest_that_fit(loaded, world)?;
         let running = self.live.scripts.iter().map(|s| &s.running);
         if !running.eq(&sources) {
-            self.replace(sources, scripts, world, schedule);
+            self.replace(sources, world, schedule);
         }
         Ok(())
     }
 
     /// Finds sources without errors that include the latest one of the script
     /// `loaded`. The errors, if there are none, are those in the latest sources.
-    fn newest_that_fit(
-        &self,
-        loaded: usize,
-        world: &World,
-    ) -> Result<(Sources, Vec<Script>), Vec<LoadError>> {
+    fn newest_that_fit(&self, loaded: usize, world: &World) -> Result<Sources, Vec<LoadError>> {
         let scripts = &self.live.scripts;
         // Edits that have no errors themselves, but cause some in other scripts.
         let mut causes = BTreeSet::new();
         let mut reported = None;
-        let (mut sources, mut checked) = loop {
+        let mut sources = loop {
             let (sources, errors) = match self.fit_without(&causes, loaded, world) {
                 Ok(found) => break found,
                 Err(failed) => failed,
             };
-            let cause = self.cause(self.failing(&errors), &sources, loaded, world);
+            let found = self.causes(self.failing(&errors), &causes, &sources, loaded, world);
             let errors = reported.get_or_insert(errors);
-            match cause {
-                Some(cause) => causes.insert(cause),
-                None => return Err(std::mem::take(errors)),
-            };
+            if found.is_empty() {
+                return Err(std::mem::take(errors));
+            }
+            causes.extend(found);
         };
         // Some may have been left out needlessly, or fit again without another.
         let waiting = (0..scripts.len()).filter(|_| !causes.is_empty());
         for i in waiting {
-            if sources[i].as_ref() == Some(&scripts[i].latest) {
+            let latest = Some(Rc::clone(&scripts[i].latest));
+            if sources[i] == latest {
                 continue;
             }
-            let mut more = sources.clone();
-            more[i] = Some(scripts[i].latest.clone());
-            if let Ok(scripts) = self.check(&more, world) {
-                (sources, checked) = (more, scripts);
+            let left_out = std::mem::replace(&mut sources[i], latest);
+            if self.check(&sources, 0, world).is_err() {
+                sources[i] = left_out;
             }
         }
-        Ok((sources, checked))
+        Ok(sources)
     }
 
     /// The first script with an error.
@@ -210,20 +228,20 @@ impl Compiled {
         causes: &BTreeSet<usize>,
         loaded: usize,
         world: &World,
-    ) -> Result<(Sources, Vec<Script>), (Sources, Vec<LoadError>)> {
+    ) -> Result<Sources, (Sources, Vec<LoadError>)> {
         let scripts = &self.live.scripts;
         let source = |(i, s): (usize, &LiveScript)| {
             if causes.contains(&i) {
                 s.running.clone()
             } else {
-                Some(s.latest.clone())
+                Some(Rc::clone(&s.latest))
             }
         };
         let mut sources: Sources = scripts.iter().enumerate().map(source).collect();
         let mut left_out = BTreeMap::new();
         loop {
-            let errors = match self.check(&sources, world) {
-                Ok(checked) => return Ok((sources, checked)),
+            let errors = match self.check(&sources, 0, world) {
+                Ok(()) => return Ok(sources),
                 Err(errors) => errors,
             };
             // Only the first one, as it can cause the errors in others.
@@ -248,64 +266,97 @@ impl Compiled {
         }
     }
 
-    /// Finds a waiting edit that causes the errors in the script `failing`. If no
-    /// single one does, it is the last one that could.
-    fn cause(
+    /// Finds waiting edits that cause the errors in the script `failing`, and none
+    /// that have nothing to do with it. `known` are causes found before. Empty if
+    /// it has errors whatever is left out.
+    fn causes(
         &self,
         failing: usize,
+        known: &BTreeSet<usize>,
         sources: &Sources,
         loaded: usize,
         world: &World,
-    ) -> Option<usize> {
+    ) -> Vec<usize> {
         let scripts = &self.live.scripts;
-        // Scripts only depend on those before them.
-        let waits = |&i: &usize| i != loaded && sources[i] != scripts[i].running;
-        let edits: Vec<usize> = (0..failing).filter(waits).collect();
-        let is_cause = |&i: &usize| {
-            let mut without = sources.clone();
-            without[i] = scripts[i].running.clone();
-            let errors = self.check(&without, world).err().unwrap_or_default();
-            errors.iter().all(|e| e.script != scripts[failing].name)
+        let edits = (0..failing).filter(|&i| {
+            // Scripts only depend on those before them.
+            i != loaded && sources[i] != scripts[i].running
+        });
+        let edits: Vec<usize> = edits.collect();
+        let fits_without = |edits: &[usize]| {
+            let mut without = sources[..=failing].to_vec();
+            for &i in edits {
+                without[i] = scripts[i].running.clone();
+            }
+            self.check(&without, failing, world).is_ok()
         };
-        let single = edits.iter().copied().find(is_cause);
-        single.or(edits.last().copied())
+        if let Some(&single) = edits.iter().find(|&&i| fits_without(&[i])) {
+            return vec![single];
+        }
+        // It can need some of them, so all could be too many.
+        let enough = (0..edits.len()).rev().find(|&i| fits_without(&edits[i..]));
+        let Some(enough) = enough else {
+            // Another edit may help that was only left out because of one of these.
+            let left_out = |i: usize| {
+                let latest = Some(&scripts[i].latest);
+                sources[i].as_ref() != latest && !known.contains(&i)
+            };
+            let last = edits.last().filter(|_| (0..failing).any(left_out));
+            return last.copied().into_iter().collect();
+        };
+        let mut causes = edits[enough..].to_vec();
+        for i in causes.clone() {
+            let mut fewer = causes.clone();
+            fewer.retain(|&e| e != i);
+            if fits_without(&fewer) {
+                causes = fewer;
+            }
+        }
+        causes
     }
 
-    fn check(&self, sources: &Sources, world: &World) -> Result<Vec<Script>, Vec<LoadError>> {
+    /// Checks scripts, given in order. Later ones can be missing. Does not look
+    /// for errors in those before `first`.
+    fn check(
+        &self,
+        sources: &[Option<Rc<Source>>],
+        first: usize,
+        world: &World,
+    ) -> Result<(), Vec<LoadError>> {
         let mut known = registered(&world.registry);
         known.retain(|name, _| !self.live.components.contains_key(name));
         let mut events = Events::new();
-        let mut scripts = Vec::new();
         let mut all = Vec::new();
-        for (live, src) in self.live.scripts.iter().zip(sources) {
+        for (i, (live, src)) in self.live.scripts.iter().zip(sources).enumerate() {
             let Some(src) = src else { continue };
             let located = |diagnostic| LoadError {
                 script: live.name.clone(),
                 diagnostic,
             };
-            let script = match parse(src) {
+            let script = match &src.script {
                 Ok(script) => script,
                 Err(e) => {
                     // Nothing is known of what it declares, so the scripts after
                     // it would only have misleading errors.
-                    all.push(located(e));
+                    all.push(located(e.clone()));
                     return Err(all);
                 }
             };
-            let mut found = errors(&script, &known, &[&self.events, &events]);
-            found.extend(self.fixed_components(&script, world));
+            if i >= first {
+                let mut found = errors(script, &known, &[&self.events, &events]);
+                found.extend(self.fixed_components(script, world));
+                found.sort_by_key(|e| (e.pos.line, e.pos.column));
+                all.extend(found.into_iter().map(located));
+            }
             for component in &script.components {
                 let schema = schema(component);
                 let fields = field_types(&schema);
                 known.entry(schema.name).or_insert(fields);
             }
-            events.extend(events_of(&script));
-            scripts.push(script);
-            found.sort_by_key(|e| (e.pos.line, e.pos.column));
-            all.extend(found.into_iter().map(located));
+            events.extend(events_of(script));
         }
         if all.is_empty() {
-            Ok(scripts)
+            Ok(())
         } else {
             Err(all)
         }
@@ -330,20 +381,16 @@ impl Compiled {
             .collect()
     }
 
-    /// Makes `sources` the running ones. `checked` has their contents.
-    fn replace(
-        &mut self,
-        sources: Sources,
-        checked: Vec<Script>,
-        world: &mut World,
-        schedule: &mut Schedule,
-    ) {
-        let retyped = self.declare_components(&checked, world);
+    /// Makes `sources` the running ones. They must have passed `check`.
+    fn replace(&mut self, sources: Sources, world: &mut World, schedule: &mut Schedule) {
+        let parsed = sources.iter().flatten().map(|s| s.script.as_ref());
+        let scripts: Vec<&Script> = parsed.map(|s| s.expect("the source was checked")).collect();
+        let retyped = self.declare_components(&scripts, world);
         let mut events = Events::new();
-        let scripts = self.live.scripts.iter_mut().zip(sources);
-        let present = scripts.filter_map(|(live, src)| Some((live, src?)));
-        for ((live, src), script) in present.zip(&checked) {
-            live.running = Some(src);
+        let present = self.live.scripts.iter_mut().zip(&sources);
+        let present = present.filter_map(|(live, src)| Some((live, src.as_ref()?)));
+        for ((live, src), script) in present.zip(scripts) {
+            live.running = Some(Rc::clone(src));
             // An edit to one script can fix an error in another.
             clear_errors(world, live.index);
             let own_events = events_of(script);
@@ -392,7 +439,7 @@ impl Compiled {
     /// changed its type.
     fn declare_components(
         &mut self,
-        scripts: &[Script],
+        scripts: &[&Script],
         world: &mut World,
     ) -> BTreeSet<ComponentId> {
         const CHECKED: &str = "components were checked";

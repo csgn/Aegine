@@ -46,13 +46,25 @@ pub(crate) struct Field {
     pub(crate) pos: Pos,
 }
 
+#[derive(PartialEq)]
 pub(crate) struct Filter {
     pub(crate) with: Vec<ComponentId>,
     pub(crate) without: Vec<ComponentId>,
 }
 
-/// How to measure a distance from the entity the body runs for.
+/// The entities that some ops of a body search by distance.
+pub(crate) struct Targets {
+    pub(crate) filter: Filter,
+    /// The fields with the coordinates.
+    pub(crate) fields: Vec<(ComponentId, usize)>,
+    /// Whether the body can change the coordinates of an entity.
+    pub(crate) can_move: bool,
+}
+
+/// A search by distance from the entity the body runs for.
 pub(crate) struct Near {
+    /// Index in `Code::targets`.
+    pub(crate) targets: usize,
     /// Its coordinates. The same fields of the others are theirs.
     pub(crate) center: Vec<Field>,
     pub(crate) radius: Option<Expr>,
@@ -110,12 +122,13 @@ pub(crate) enum Op {
         filter: Filter,
         otherwise: usize,
     },
-    /// Starts a loop over the entities that match, or only those near enough.
-    EachStart(Filter, Option<Near>, Pos),
+    /// Starts a loop over the entities that match.
+    EachStart(Filter, Pos),
+    /// Starts a loop over the entities that are near enough.
+    EachNearStart(Near, Pos),
     /// Starts a `nearest` block: adds the entity found as a local, or else
     /// continues at `otherwise`.
     Nearest {
-        filter: Filter,
         near: Near,
         otherwise: usize,
         pos: Pos,
@@ -162,7 +175,8 @@ impl Op {
             Op::JumpIfNot(e, _) | Op::Wait(e) | Op::WaitUntil(e) => Some(e.pos),
             Op::Bind { target, .. } => Some(target.pos),
             Op::Do(_, pos)
-            | Op::EachStart(_, _, pos)
+            | Op::EachStart(_, pos)
+            | Op::EachNearStart(_, pos)
             | Op::EachNext { pos, .. }
             | Op::Nearest { pos, .. } => Some(*pos),
             Op::Jump(_) | Op::KeepLocals(_) => None,
@@ -176,7 +190,7 @@ impl Op {
             Op::Bind { target, filter, .. } => {
                 target.cost() + filter.with.len() + filter.without.len()
             }
-            Op::EachStart(_, Some(near), _) | Op::Nearest { near, .. } => near.cost(),
+            Op::EachNearStart(near, _) | Op::Nearest { near, .. } => near.cost(),
             Op::EachStart(..) | Op::EachNext { .. } | Op::Jump(_) | Op::KeepLocals(_) => 0,
             Op::Do(action, _) => match action {
                 Action::Let(value) | Action::Assign { value, .. } => value.cost(),
@@ -193,6 +207,12 @@ impl Op {
             },
         }
     }
+}
+
+/// A rule body.
+pub(crate) struct Code {
+    pub(crate) ops: Vec<Op>,
+    pub(crate) targets: Vec<Targets>,
 }
 
 /// What the names in a checked script stand for.
@@ -232,18 +252,32 @@ fn field_index(schema: &Schema, field: &Name) -> usize {
 }
 
 /// `event` is the name of the event the body handles.
-pub(crate) fn lower(body: &[Stmt], event: Option<&Name>, names: &Names) -> Vec<Op> {
+pub(crate) fn lower(body: &[Stmt], event: Option<&Name>, names: &Names) -> Code {
     let mut lowering = Lowering {
         names,
         event: event.map(|name| names.event(name).as_ref()),
         ops: Vec::new(),
+        targets: Vec::new(),
         locals: Vec::new(),
     };
     // The locals of the outermost block end with the run itself.
     for stmt in body {
         lowering.stmt(stmt);
     }
-    lowering.ops
+    let Lowering {
+        ops, mut targets, ..
+    } = lowering;
+    let assigned: BTreeSet<(ComponentId, usize)> = ops
+        .iter()
+        .filter_map(|op| match op {
+            Op::Do(Action::Assign { field, .. }, _) => Some((field.component, field.index)),
+            _ => None,
+        })
+        .collect();
+    for t in &mut targets {
+        t.can_move = t.fields.iter().any(|f| assigned.contains(f));
+    }
+    Code { ops, targets }
 }
 
 struct Lowering<'a> {
@@ -251,6 +285,7 @@ struct Lowering<'a> {
     /// The event the body handles.
     event: Option<&'a Schema>,
     ops: Vec<Op>,
+    targets: Vec<Targets>,
     /// The locals visible at this point.
     locals: Vec<&'a str>,
 }
@@ -335,8 +370,11 @@ impl<'a> Lowering<'a> {
             } => {
                 let pos = stmt.pos;
                 let filter = self.names.filter(with, without);
-                let near = near.as_ref().map(|near| self.near(near));
-                self.ops.push(Op::EachStart(filter, near, pos));
+                let start = match near {
+                    Some(near) => Op::EachNearStart(self.near(near, filter), pos),
+                    None => Op::EachStart(filter, pos),
+                };
+                self.ops.push(start);
                 let next = self.ops.len();
                 self.ops.push(Op::EachNext { end: 0, pos });
                 self.bound_block(name, body);
@@ -352,9 +390,9 @@ impl<'a> Lowering<'a> {
                 otherwise,
             } => {
                 let branch = self.ops.len();
+                let near = self.near(near, self.names.filter(with, without));
                 self.ops.push(Op::Nearest {
-                    filter: self.names.filter(with, without),
-                    near: self.near(near),
+                    near,
                     otherwise: 0,
                     pos: stmt.pos,
                 });
@@ -411,10 +449,23 @@ impl<'a> Lowering<'a> {
         self.ops.push(Op::Do(action, stmt.pos));
     }
 
-    fn near(&self, near: &ast::Near) -> Near {
+    fn near(&mut self, near: &ast::Near, filter: Filter) -> Near {
         let fields = near.fields.iter();
+        let center: Vec<Field> = fields.map(|(c, f)| self.field(None, c, f)).collect();
+        let fields: Vec<_> = center.iter().map(|f| (f.component, f.index)).collect();
+        let same = |t: &Targets| t.filter == filter && t.fields == fields;
+        let targets = self.targets.iter().position(same);
+        let targets = targets.unwrap_or_else(|| {
+            self.targets.push(Targets {
+                filter,
+                fields,
+                can_move: false,
+            });
+            self.targets.len() - 1
+        });
         Near {
-            center: fields.map(|(c, f)| self.field(None, c, f)).collect(),
+            targets,
+            center,
             radius: near.radius.as_ref().map(|e| self.expr(e)),
         }
     }
@@ -517,7 +568,7 @@ mod tests {
             events: &Events::new(),
             used: RefCell::default(),
         };
-        let ops = lower(&script.rules[0].body, None, &names);
+        let ops = lower(&script.rules[0].body, None, &names).ops;
         ops.iter()
             .map(|op| match op {
                 Op::Do(action, _) => match action {
@@ -529,7 +580,7 @@ mod tests {
                 },
                 Op::JumpIfNot(_, to) => format!("unless -> {to}"),
                 Op::Bind { otherwise, .. } => format!("bind -> {otherwise}"),
-                Op::EachStart(..) => "each".into(),
+                Op::EachStart(..) | Op::EachNearStart(..) => "each".into(),
                 Op::Nearest { otherwise, .. } => format!("nearest -> {otherwise}"),
                 Op::EachNext { end, .. } => format!("next -> {end}"),
                 Op::Jump(to) => format!("goto {to}"),

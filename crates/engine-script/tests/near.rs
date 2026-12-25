@@ -135,32 +135,54 @@ fn searches_match_a_full_search() {
 }
 
 #[test]
-fn targets_stay_where_the_first_search_saw_them() {
-    let src = "component Q { x = 0.0, near = 0, id = 0 }
-        rule look for Q { nearest e for Q by Q.x { Q.near = e.Q.id } Q.x += 100.0 }";
+fn the_order_of_entities_does_not_matter_if_a_rule_moves_them() {
     let xs = [0.0, 1.0, 3.0, 7.0, 15.0];
-    let run = |order: &[usize]| {
-        let (mut w, mut s) = load(src);
+    // `Q.a` and `Q.b` of each entity, by `Q.id`.
+    let run = |rule: &str, order: &[usize]| {
+        let decls = "component Q { x = 0.0, y = 0.0, a = 9, b = 9, id = 0 } component M {}";
+        let (mut w, mut s) = load(&format!("{decls} {rule}"));
         for &i in order {
             let e = spawn(&mut w, &["Q"]);
             set(&mut w, e, "Q.x", Value::Float(xs[i]));
             set(&mut w, e, "Q.id", Value::Int(i as i64));
         }
         s.step(&mut w, DT);
-        let mut found = Vec::new();
+        assert!(runtime_errors(&w).is_empty());
+        let mut found = vec![[Value::Int(9), Value::Int(9)]; xs.len()];
         for e in w.query(&[id(&w, "Q")], &[]) {
             let Value::Int(i) = get(&w, e, "Q.id") else {
                 panic!()
             };
-            found.push((i, get(&w, e, "Q.near")));
+            found[i as usize] = ["Q.a", "Q.b"].map(|f| get(&w, e, f));
         }
-        found.sort_by_key(|(i, _)| *i);
-        found.into_iter().map(|(_, near)| near).collect::<Vec<_>>()
+        found
     };
-    // Each has moved away by the time the next one searches.
-    let want = [1, 0, 1, 2, 3].map(Value::Int);
-    assert_eq!(run(&[0, 1, 2, 3, 4]), want);
-    assert_eq!(run(&[4, 3, 2, 1, 0]), want);
+    let ints = |a: [i64; 5], b: [i64; 5]| {
+        let pairs = a.into_iter().zip(b);
+        pairs
+            .map(|(a, b)| [a, b].map(Value::Int))
+            .collect::<Vec<_>>()
+    };
+    let a = "nearest e for Q by Q.x { Q.a = e.Q.id }";
+    let b = "nearest e for Q by Q.x { Q.b = e.Q.id }";
+    let none = [9; 5];
+    // Seen from 100 further, the others are still where they were.
+    for (rule, want) in [
+        (format!("{a} Q.x += 100.0"), ints([1, 0, 1, 2, 3], none)),
+        (format!("Q.x += 100.0 {b}"), ints(none, [4, 4, 4, 4, 3])),
+        (
+            format!("{a} Q.x += 100.0 {b}"),
+            ints([1, 0, 1, 2, 3], [4, 4, 4, 4, 3]),
+        ),
+        (
+            format!("each o for Q {{ if o == self {{ o.Q.x += 100.0 }} }} {b}"),
+            ints(none, [4, 4, 4, 4, 3]),
+        ),
+    ] {
+        let rule = format!("rule r for Q {{ {rule} }}");
+        assert_eq!(run(&rule, &[0, 1, 2, 3, 4]), want, "{rule}");
+        assert_eq!(run(&rule, &[4, 3, 2, 1, 0]), want, "{rule}");
+    }
 }
 
 #[test]
@@ -251,7 +273,7 @@ fn strange_radii_and_places_find_nothing() {
 
 /// Steps one frame with 3,000 entities.
 fn crowd(rule: &str) -> (World, Schedule) {
-    let (mut w, mut s) = load(&format!("component P {{ x = 0.0, n = 0 }} {rule}"));
+    let (mut w, mut s) = load(&format!("component P {{ x = 0.0, y = 0.0, n = 0 }} {rule}"));
     for i in 0..3_000 {
         at(&mut w, f64::from(i), &["P"]);
     }
@@ -276,6 +298,37 @@ fn searches_in_a_loop_stop_at_the_frame_limit() {
     assert!(!runtime_errors(&w).is_empty());
     for e in runtime_errors(&w) {
         assert_eq!(e.kind, RuntimeErrorKind::TooManyFrameSteps);
+    }
+}
+
+#[test]
+fn searches_count_even_if_the_body_fails() {
+    // All in the same place, so that a search looks at a single one.
+    let body = "each e for P by P.y within 9.0 { P.n = 1 / 0 }";
+    let (w, _) = crowd(&format!("rule r for P {{ {body} }}"));
+    let kinds: Vec<_> = runtime_errors(&w).iter().map(|e| e.kind).collect();
+    let want = [
+        RuntimeErrorKind::DivisionByZero,
+        RuntimeErrorKind::TooManyFrameSteps,
+    ];
+    assert_eq!(kinds, want);
+}
+
+#[test]
+fn building_many_trees_counts_as_work() {
+    // Each search has its own tree, because the filters differ.
+    let mut decls = String::new();
+    let mut body = String::new();
+    for i in 0..300 {
+        decls += &format!("component C{i} {{}} ");
+        body += &format!("nearest e for P without C{i} by P.x within 0.0 {{ }} ");
+    }
+    for moves in ["", "P.x += 1.0"] {
+        let (w, _) = crowd(&format!("{decls} rule r for P {{ {body} {moves} }}"));
+        assert!(!runtime_errors(&w).is_empty());
+        for e in runtime_errors(&w) {
+            assert_eq!(e.kind, RuntimeErrorKind::TooManyFrameSteps);
+        }
     }
 }
 

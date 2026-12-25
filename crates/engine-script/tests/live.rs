@@ -300,6 +300,48 @@ fn several_edits_that_wait_leave_out_only_the_causes() {
 }
 
 #[test]
+fn edits_that_break_a_script_together_do_not_block_others() {
+    let mut g = Game::new(&[
+        ("a1", "component X { v = 1 }"),
+        ("a2", "component Z { v = 1 }"),
+        ("h1", "component H { v = 1 }"),
+        ("h2", "rule h for H { H.v += 1 }"),
+        ("c", "rule c for X, Z { X.v += Z.v }"),
+    ]);
+    for (name, src) in [
+        ("a1", "component X2 {}"),
+        ("a2", "component Z2 {}"),
+        ("h1", "component H { k = 1 }"),
+    ] {
+        assert!(!g.load(name, src).is_empty());
+    }
+    assert_eq!(g.load("h2", "rule h2 for H { H.k += 1 }"), [""; 0]);
+    assert_eq!(g.names(), ["h2", "c"]);
+}
+
+#[test]
+fn many_edits_that_wait_do_not_make_loading_slow() {
+    const N: usize = 60;
+    let scripts: Vec<_> = (0..N)
+        .map(|i| format!("component C{i} {{ n = 0 }}"))
+        .collect();
+    let names: Vec<_> = (0..N).map(|i| format!("s{i}")).collect();
+    let rules = (0..N).map(|i| format!("rule r{i} for C{i} {{ C{i}.n += 1 }} "));
+    let mut g = Game::new(&[]);
+    for (name, src) in names.iter().zip(&scripts) {
+        assert_eq!(g.load(name, src), [""; 0]);
+    }
+    assert_eq!(g.load("user", &rules.collect::<String>()), [""; 0]);
+    let start = std::time::Instant::now();
+    for (name, src) in names.iter().zip(&scripts) {
+        assert!(!g.load(name, &src.replace("n =", "m =")).is_empty());
+    }
+    assert_eq!(g.load("other", "component Other {}"), [""; 0]);
+    let time = start.elapsed();
+    assert!(time.as_secs() < 5, "{time:?}");
+}
+
+#[test]
 fn failed_fibers_start_again() {
     let src = |n| {
         format!(

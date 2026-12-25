@@ -9,7 +9,9 @@ use engine_core::{
 };
 
 use crate::ast::{BinaryOp, Name, Rule, Trigger, UnaryOp};
-use crate::code::{lower, Action, Expr, ExprKind, Field, Filter, Init, Names, Near, Op, Receiver};
+use crate::code::{
+    lower, Action, Code, Expr, ExprKind, Field, Filter, Init, Names, Near, Op, Receiver, Targets,
+};
 use crate::diagnostic::Pos;
 use crate::fiber::Progress;
 use crate::near::{Points, Position};
@@ -30,6 +32,14 @@ pub const MAX_STEPS: usize = 10_000;
 /// but fails if it alone takes this many steps.
 pub const MAX_FRAME_STEPS: usize = 2_000_000;
 
+/// What it counts as to note where one entity is, for searches by distance. It
+/// takes several times as long as a usual step.
+const LOCATE_STEPS: usize = 4;
+
+/// `on end` keeps at most this many entities waiting for the next frame if it
+/// cannot handle all of them. It keeps constant overload from exhausting memory.
+pub const MAX_PENDING_ENDS: usize = 100_000;
+
 /// How much one rule may queue in a frame with `add`, `remove`, `despawn`,
 /// `spawn` and `emit`. Each command, event, component and field counts as one,
 /// and long strings count as more.
@@ -47,6 +57,9 @@ pub enum RuntimeErrorKind {
     BadEventArgs,
     /// `MAX_PENDING_EVENTS` was reached.
     TooManyEvents,
+    /// `MAX_PENDING_ENDS` was reached. `count` tells for how many entities `on end`
+    /// did not run.
+    TooManyEnds,
     /// `MAX_ENTITIES` was reached.
     TooManyEntities,
     /// The rule reached `MAX_FRAME_COMMANDS` in one frame.
@@ -117,9 +130,11 @@ pub(crate) struct Usage {
     /// What each `EachStart` op matches, by its index. It stays the same while
     /// the rule runs, because changes to components are queued.
     matches: BTreeMap<usize, Rc<[Entity]>>,
-    /// Where the matches of each op that searches by distance were when it first
-    /// ran, by its index.
+    /// Where the entities of `Code::targets` were before the rule moved any, by
+    /// index.
     points: BTreeMap<usize, Rc<Points>>,
+    /// Whether `points` has those that the rule can move.
+    located: bool,
 }
 
 /// A rule as the schedule runs it.
@@ -128,7 +143,7 @@ pub(crate) struct RuleSystem {
     name: Name,
     start: Start,
     filter: Filter,
-    pub(crate) code: Vec<Op>,
+    pub(crate) code: Code,
     /// How many steps each op counts as.
     pub(crate) costs: Vec<usize>,
 }
@@ -156,7 +171,7 @@ impl RuleSystem {
             name: rule.name.clone(),
             start,
             filter: names.filter(&rule.with, &rule.without),
-            costs: code.iter().map(Op::cost).collect(),
+            costs: code.ops.iter().map(Op::cost).collect(),
             code,
         }
     }
@@ -208,7 +223,13 @@ impl RuleSystem {
             Start::OnEnd => {
                 let watch = &mut progress.watch;
                 let watch = *watch.get_or_insert_with(|| self.watch(world, true));
-                return self.run_ends(world, commands, dt, watch, usage);
+                let result = self.run_ends(world, commands, dt, watch, usage);
+                while world.left_count(watch) > MAX_PENDING_ENDS {
+                    let entity = world.pop_left(watch).map(|left| left.entity);
+                    let failure = (self.name.pos, RuntimeErrorKind::TooManyEnds);
+                    self.report(world, failure, entity);
+                }
+                return result;
             }
         };
         let received: Vec<Event> = world.events(&schema.name).into_iter().cloned().collect();
@@ -247,7 +268,7 @@ impl RuleSystem {
     ) -> Result<(), Failure> {
         // Only those that were here in an earlier frame can leave.
         world.take_entered(watch);
-        while world.any_left(watch) {
+        while world.left_count(watch) > 0 {
             self.check_steps(usage)?;
             let Some(mut left) = world.pop_left(watch) else {
                 break;
@@ -394,11 +415,12 @@ pub(crate) struct Body<'a> {
 impl Body<'_> {
     /// Continues at `frame.at` until a wait or the end of the body.
     pub(crate) fn run(&mut self, system: &RuleSystem) -> Result<Outcome, Failure> {
+        self.locate_moving(system);
         self.usage.steps += 1;
         let mut limit = self.usage.steps + MAX_STEPS;
         let body_limit = self.usage.steps + MAX_FRAME_STEPS;
         let mut pos = Pos { line: 1, column: 1 };
-        while let Some(op) = system.code.get(self.frame.at) {
+        while let Some(op) = system.code.ops.get(self.frame.at) {
             pos = op.pos().unwrap_or(pos);
             if self.usage.steps >= limit {
                 return Err((pos, RuntimeErrorKind::TooManySteps));
@@ -421,22 +443,21 @@ impl Body<'_> {
                     Some(e) if matches(self.world, e, filter) => self.bind(e),
                     _ => self.frame.at = *otherwise,
                 },
-                Op::EachStart(filter, Some(near), pos) => {
+                Op::EachNearStart(near, pos) => {
                     let before = self.usage.steps;
-                    let (points, center, radius) = self.search(at, filter, near)?;
+                    let (points, center, radius) = self.search(system, near)?;
                     let entities = points.within(center, radius, &mut self.usage.steps);
                     limit += self.usage.steps - before;
                     self.check_body(body_limit, *pos)?;
                     self.frame.loops.push((entities.into(), 0));
                 }
                 Op::Nearest {
-                    filter,
                     near,
                     otherwise,
                     pos,
                 } => {
                     let before = self.usage.steps;
-                    let (points, center, radius) = self.search(at, filter, near)?;
+                    let (points, center, radius) = self.search(system, near)?;
                     let steps = &mut self.usage.steps;
                     let found = points.nearest(center, radius, self.entity, steps);
                     limit += self.usage.steps - before;
@@ -446,7 +467,7 @@ impl Body<'_> {
                         None => self.frame.at = *otherwise,
                     }
                 }
-                Op::EachStart(filter, None, _) => {
+                Op::EachStart(filter, _) => {
                     let entities = match self.usage.matches.get(&at) {
                         Some(entities) => Rc::clone(entities),
                         None => {
@@ -496,11 +517,10 @@ impl Body<'_> {
         Ok(())
     }
 
-    /// Returns what the op at index `at` searches, from where, and how far.
+    /// Returns what to search, from where, and how far.
     fn search(
         &mut self,
-        at: usize,
-        filter: &Filter,
+        system: &RuleSystem,
         near: &Near,
     ) -> Result<(Rc<Points>, Position, f64), Failure> {
         let float = |value, pos| match value {
@@ -515,13 +535,38 @@ impl Body<'_> {
             Some(e) => float(self.eval(e)?, e.pos)?,
             None => f64::INFINITY,
         };
-        if let Some(points) = self.usage.points.get(&at) {
-            return Ok((Rc::clone(points), center, radius));
+        let points = match self.usage.points.get(&near.targets) {
+            Some(points) => Rc::clone(points),
+            None => self.locate(near.targets, &system.code.targets[near.targets]),
+        };
+        Ok((points, center, radius))
+    }
+
+    /// Finds out where all entities are that the first body of the frame can move
+    /// before a search. Otherwise the results would depend on which entity is
+    /// first. Those that cannot move are left until a search needs them.
+    fn locate_moving(&mut self, system: &RuleSystem) {
+        if std::mem::replace(&mut self.usage.located, true) {
+            return;
         }
+        for (i, targets) in system.code.targets.iter().enumerate() {
+            // Too many to fit into a frame. The rest is left to `search`, which
+            // makes the body fail in the end.
+            if self.usage.steps >= MAX_FRAME_STEPS {
+                break;
+            }
+            if targets.can_move {
+                self.locate(i, targets);
+            }
+        }
+    }
+
+    /// `index` is that of `targets` in the rule's code.
+    fn locate(&mut self, index: usize, targets: &Targets) -> Rc<Points> {
         let position = |e: Entity| {
             let mut position = Position::default();
-            for (x, field) in position.iter_mut().zip(&near.center) {
-                let value = self.world.get_field_at(e, field.component, field.index);
+            for (x, (component, field)) in position.iter_mut().zip(&targets.fields) {
+                let value = self.world.get_field_at(e, *component, *field);
                 let Ok(Value::Float(v)) = value else {
                     return None;
                 };
@@ -529,12 +574,13 @@ impl Body<'_> {
             }
             Some((position, e))
         };
+        let filter = &targets.filter;
         let entities = self.world.query(&filter.with, &filter.without);
-        self.usage.steps += entities.len();
+        self.usage.steps += entities.len() * LOCATE_STEPS;
         let positions = entities.into_iter().filter_map(position).collect();
-        let points = Rc::new(Points::new(positions, near.center.len()));
-        self.usage.points.insert(at, Rc::clone(&points));
-        Ok((points, center, radius))
+        let points = Rc::new(Points::new(positions, targets.fields.len()));
+        self.usage.points.insert(index, Rc::clone(&points));
+        points
     }
 
     fn bind(&mut self, e: Entity) {

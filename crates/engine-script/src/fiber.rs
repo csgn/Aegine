@@ -229,7 +229,7 @@ fn advance(
         Wait::Start => 0.0,
         Wait::Timer(timer) => timer.overshoot(clock),
         Wait::Until(at) => {
-            let Op::WaitUntil(condition) = &system.code[*at] else {
+            let Op::WaitUntil(condition) = &system.code.ops[*at] else {
                 unreachable!("the index is that of a `WaitUntil`");
             };
             body.usage.steps += system.costs[*at];

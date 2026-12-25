@@ -2,7 +2,7 @@ mod common;
 
 use common::{id, load, only_error, spawn};
 use engine_core::{Entity, Schedule, Value, World};
-use engine_script::{compile, runtime_errors, RuntimeErrorKind};
+use engine_script::{compile, runtime_errors, RuntimeErrorKind, MAX_PENDING_ENDS};
 
 const DT: f64 = 0.1;
 
@@ -266,6 +266,29 @@ fn too_many_events_delay_ends() {
     assert_eq!(only_error(&w).1, RuntimeErrorKind::TooManyEvents);
     // Only the body that reached the limit is lost.
     assert_eq!(get(&w, count, "Count.n"), Value::Int(11_999));
+}
+
+#[test]
+fn waiting_ends_are_limited() {
+    let src = format!("{COUNT} component A {{}} on end for A {{ broadcast ended }}");
+    let (mut w, mut s) = load(&src);
+    let count = spawn(&mut w, &["Count"]);
+    let n = MAX_PENDING_ENDS + 20_000;
+    let entities: Vec<_> = (0..n).map(|_| spawn(&mut w, &["A"])).collect();
+    steps(&mut w, &mut s, 1);
+    for e in entities {
+        w.despawn(e).unwrap();
+    }
+    steps(&mut w, &mut s, 14);
+    let errors = runtime_errors(&w).iter().map(|e| (e.kind, e.count));
+    // Each full frame handles 10,000, and one that fails.
+    let want = [
+        (RuntimeErrorKind::TooManyEvents, 10),
+        (RuntimeErrorKind::TooManyEnds, 9_999),
+    ];
+    assert_eq!(errors.collect::<Vec<_>>(), want);
+    let handled = n as i64 - 10 - 9_999;
+    assert_eq!(get(&w, count, "Count.n"), Value::Int(handled));
 }
 
 #[test]

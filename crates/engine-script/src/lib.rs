@@ -22,7 +22,7 @@ pub use file::{FileError, ScriptFile};
 pub use live::{load, LoadError};
 pub use run::{
     runtime_errors, Program, RuntimeError, RuntimeErrorKind, MAX_ENTITIES, MAX_FRAME_COMMANDS,
-    MAX_FRAME_STEPS, MAX_PENDING_EVENTS, MAX_STEPS,
+    MAX_FRAME_STEPS, MAX_PENDING_ENDS, MAX_PENDING_EVENTS, MAX_STEPS,
 };
 
 /// Compiles a script and registers its components in `world`. Components the

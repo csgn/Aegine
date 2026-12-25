@@ -253,9 +253,9 @@ impl World {
         self.watches.take_entered(id)
     }
 
-    /// Whether `pop_left` would return an entity.
-    pub fn any_left(&self, id: WatchId) -> bool {
-        self.watches.any_left(id)
+    /// How many entities `pop_left` would return.
+    pub fn left_count(&self, id: WatchId) -> usize {
+        self.watches.left_count(id)
     }
 
     /// Takes the entity with the lowest id of those that left. An entity that

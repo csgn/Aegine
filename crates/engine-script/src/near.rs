@@ -65,8 +65,8 @@ impl Points {
         }
     }
 
-    /// Entities at most `radius` from `center`, in id order. Adds how many
-    /// places were looked at to `steps`.
+    /// Entities at most `radius` from `center`, in id order. Adds how much
+    /// work this was to `steps`: the places looked at and the entities found.
     pub(crate) fn within(&self, center: Position, radius: f64, steps: &mut usize) -> Vec<Entity> {
         let mut found = Vec::new();
         self.search(center, radius, steps, |_, node| {
@@ -74,6 +74,7 @@ impl Points {
             radius
         });
         found.sort_unstable();
+        *steps += found.len();
         found
     }
 
@@ -313,6 +314,10 @@ mod tests {
         steps = 0;
         assert_eq!(same.within(center, 1.0, &mut steps), []);
         assert!(steps < 200, "{steps}");
+        // Copying what was found is work too.
+        steps = 0;
+        assert_eq!(same.within([5.0; 3], 9.0, &mut steps).len(), 10_000);
+        assert!(steps >= 10_000, "{steps}");
         // Many entities can start at the same place.
         for center in [center, [5.0, 5.0, 0.0]] {
             steps = 0;
