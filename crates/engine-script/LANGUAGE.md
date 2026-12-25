@@ -63,7 +63,7 @@ Fields that you leave out get their default. `add`, `remove`, `spawn` and `despa
 
 ## Doing something regularly
 
-Use a fiber with `while true` and `wait`. It ends when its entity no longer matches, and starts from the beginning if the entity matches again. Every pass of such a loop must reach a `wait`.
+Use a fiber with `while true` and `wait`. It ends when its entity no longer matches, and starts from the beginning if the entity matches again. Every pass of such a loop must reach a `wait`. The time counts from the frame that reaches the `wait`: at 60 frames per second, `wait 1.0` in frame 1 goes on in frame 61.
 
 ```aegine
 component Health { value = 50 }
