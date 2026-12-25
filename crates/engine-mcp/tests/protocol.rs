@@ -207,5 +207,16 @@ fn ids_come_back_unchanged() {
 fn reading_only_hides_the_other_tools() {
     let mut c = Client::new(Access::Read);
     let list = c.request("tools/list", json!({}));
-    assert_eq!(tool_names(&list), ["describe"]);
+    assert_eq!(tool_names(&list), ["describe", "query", "get", "errors"]);
+    let tools = list["result"]["tools"].as_array().unwrap();
+    let reads = |t: &Json| t["annotations"]["readOnlyHint"] == true;
+    assert!(tools.iter().all(reads));
+    let spawn = json!({"name": "spawn", "arguments": {"components": {}}});
+    let refused = c.request("tools/call", spawn);
+    assert_eq!(refused["error"]["code"], -32602);
+    assert_eq!(c.w.entity_count(), 0);
+
+    let mut c = Client::new(Access::Control);
+    let list = c.request("tools/list", json!({}));
+    assert_eq!(tool_names(&list).len(), 11);
 }

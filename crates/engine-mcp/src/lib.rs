@@ -32,6 +32,11 @@ impl Server {
         }
     }
 
+    /// Problems with script files, which the tool `errors` lists.
+    pub fn set_file_errors(&mut self, errors: Vec<String>) {
+        self.tools.file_errors = errors;
+    }
+
     /// Handles one message, without its line break. Returns the answer, also
     /// without one, or `None` if the message needs no answer. Call it between two
     /// frames, always with the same world and schedule.
