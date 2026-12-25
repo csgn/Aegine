@@ -16,22 +16,23 @@ Times depend on the machine, so compare only reports from the same one. On a sha
 
 | Scenario | Median | p95 | Max | Budget | Allocations | Allocated | Peak | Growth |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|
-| `core/query` | 16.8 µs | 20.9 µs | 106.5 µs | 0.1% | 1 | 78.1 KiB | 853.4 KiB | 0 B |
-| `core/typed` | 145.3 µs | 191.1 µs | 235.0 µs | 0.9% | 1 | 78.1 KiB | 853.4 KiB | 0 B |
-| `core/by-name` | 299.8 µs | 339.4 µs | 398.9 µs | 1.8% | 1 | 78.1 KiB | 853.4 KiB | 0 B |
-| `core/add-remove` | 581.7 µs | 707.4 µs | 959.5 µs | 3.5% | 15014 | 1.5 MiB | 1.8 MiB | 0 B |
-| `core/spawn` | 174.2 µs | 197.8 µs | 240.6 µs | 1.0% | 6010 | 240.0 KiB | 937.3 KiB | 0 B |
-| `core/dump` | 47.33 ms | 55.94 ms | 81.39 ms | – | 310005 | 72.1 MiB | 50.2 MiB | 0 B |
-| `script/rule` | 666.9 µs | 836.1 µs | 953.5 µs | 4.0% | 1 | 78.1 KiB | 854.5 KiB | 0 B |
-| `script/branches` | 1.39 ms | 1.47 ms | 1.71 ms | 8.3% | 10001 | 1015.6 KiB | 1.4 MiB | 0 B |
-| `script/waiting` | 664.5 µs | 1.21 ms | 1.44 ms | 4.0% | 1 | 78.1 KiB | 2.5 MiB | 0 B |
-| `script/waking` | 1.15 ms | 1.75 ms | 1.83 ms | 6.9% | 1 | 78.1 KiB | 2.8 MiB | 0 B |
-| `script/events` | 1.59 ms | 1.69 ms | 1.74 ms | 9.5% | 25014 | 762.7 KiB | 2.3 MiB | 0 B |
-| `script/with` | 1.19 ms | 1.25 ms | 1.44 ms | 7.1% | 10001 | 1015.6 KiB | 1.4 MiB | 0 B |
-| `script/each` | 5.61 ms | 5.78 ms | 6.04 ms | 33.7% | 404 | 42.5 KiB | 36.7 KiB | 0 B |
-| `script/spawn` | 386.2 µs | 449.8 µs | 760.9 µs | 2.3% | 5029 | 503.4 KiB | 494.0 KiB | 0 B |
-| `script/compile` | 1.38 ms | 1.47 ms | 1.52 ms | – | 14699 | 2.7 MiB | 1.6 MiB | 0 B |
-| `game` | 21.02 ms | 25.27 ms | 38.33 ms | 126.1% | 210 | 66.2 KiB | 607.6 KiB | 260 B |
+| `core/query` | 16.8 µs | 17.0 µs | 74.3 µs | 0.1% | 1 | 78.1 KiB | 853.6 KiB | 0 B |
+| `core/typed` | 147.7 µs | 169.4 µs | 213.4 µs | 0.9% | 1 | 78.1 KiB | 853.6 KiB | 0 B |
+| `core/by-name` | 311.0 µs | 372.8 µs | 432.1 µs | 1.9% | 1 | 78.1 KiB | 853.6 KiB | 0 B |
+| `core/add-remove` | 580.0 µs | 722.6 µs | 936.0 µs | 3.5% | 15014 | 1.5 MiB | 1.8 MiB | 0 B |
+| `core/spawn` | 278.3 µs | 333.6 µs | 386.7 µs | 1.7% | 6010 | 240.0 KiB | 937.5 KiB | 0 B |
+| `core/dump` | 48.42 ms | 53.13 ms | 56.94 ms | – | 310005 | 72.1 MiB | 50.2 MiB | 0 B |
+| `script/rule` | 663.1 µs | 710.0 µs | 849.2 µs | 4.0% | 1 | 78.1 KiB | 855.0 KiB | 0 B |
+| `script/branches` | 1.42 ms | 1.97 ms | 2.36 ms | 8.5% | 10001 | 1015.6 KiB | 1.4 MiB | 0 B |
+| `script/waiting` | 0.1 µs | 0.1 µs | 19.4 µs | 0.0% | 0 | 0 B | 3.1 MiB | 0 B |
+| `script/waking` | 884.7 µs | 1.19 ms | 1.38 ms | 5.3% | 0 | 0 B | 2.9 MiB | 0 B |
+| `script/events` | 923.1 µs | 1.04 ms | 1.37 ms | 5.5% | 25014 | 762.7 KiB | 2.3 MiB | 0 B |
+| `script/with` | 666.2 µs | 703.3 µs | 979.0 µs | 4.0% | 10001 | 1015.6 KiB | 1.4 MiB | 0 B |
+| `script/each` | 4.50 ms | 5.63 ms | 5.76 ms | 27.0% | 404 | 42.5 KiB | 37.1 KiB | 0 B |
+| `script/spawn` | 263.2 µs | 389.1 µs | 437.3 µs | 1.6% | 5029 | 503.4 KiB | 494.6 KiB | 0 B |
+| `script/end` | 374.4 µs | 553.6 µs | 686.5 µs | 2.2% | 7196 | 558.7 KiB | 526.5 KiB | 0 B |
+| `script/compile` | 1.15 ms | 1.54 ms | 1.75 ms | – | 19905 | 3.0 MiB | 1.9 MiB | 0 B |
+| `game` | 14.63 ms | 24.02 ms | 29.65 ms | 87.8% | 211 | 66.0 KiB | 615.7 KiB | 211 B |
 
 ## What each scenario does
 
@@ -51,6 +52,7 @@ Times depend on the machine, so compare only reports from the same one. On a sha
 | `script/with` | 10,000 entities that each read another one |
 | `script/each` | 200 × 200 entities compared |
 | `script/spawn` | spawn and despawn 1,000 entities |
+| `script/end` | `on end` for 1,000 entities that despawn |
 | `script/compile` | compile a script with 200 rules |
 | `game` | 2,000 moving enemies, 50 turrets, their bullets and hits |
 
@@ -62,27 +64,34 @@ Average per frame, including the commands the system queued. Systems below 1% ar
 
 | System | Time | Share |
 |---|--:|--:|
-| `spawn` | 155.0 µs | 86.5% |
-| `despawn` | 24.3 µs | 13.5% |
+| `spawn` | 229.7 µs | 87.2% |
+| `despawn` | 33.7 µs | 12.8% |
 
 ### `script/events`
 
 | System | Time | Share |
 |---|--:|--:|
-| `on e` | 897.5 µs | 59.1% |
-| `send` | 621.3 µs | 40.9% |
+| `on e` | 573.5 µs | 60.8% |
+| `send` | 370.3 µs | 39.2% |
 
 ### `script/spawn`
 
 | System | Time | Share |
 |---|--:|--:|
-| `fire` | 325.3 µs | 85.6% |
-| `expire` | 54.9 µs | 14.4% |
+| `fire` | 234.5 µs | 82.5% |
+| `expire` | 49.6 µs | 17.5% |
+
+### `script/end`
+
+| System | Time | Share |
+|---|--:|--:|
+| `fire` | 337.9 µs | 83.9% |
+| `expire` | 64.4 µs | 16.0% |
 
 ### `game`
 
 | System | Time | Share |
 |---|--:|--:|
-| `Turret.aim` | 18.77 ms | 93.4% |
-| `collide` | 829.3 µs | 4.1% |
-| `move` | 472.5 µs | 2.4% |
+| `Turret.aim` | 14.70 ms | 93.1% |
+| `collide` | 716.1 µs | 4.5% |
+| `move` | 364.7 µs | 2.3% |

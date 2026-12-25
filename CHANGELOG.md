@@ -16,6 +16,7 @@ Notable changes to Aegine, newest first. The format follows [Keep a Changelog](h
 - `Commands::apply_with`, which reports failed commands instead of panicking.
 - `World::get_field_at` and `World::set_field_at`, which access a field by index instead of by name.
 - `World::redefine`, which changes the fields of a component at run time, and `Schedule::set_group`, which replaces a group of systems.
+- `World::watch`, which records the entities that enter and leave a filter, and `World::forget_ended`.
 - `Schedule::step_with`, which reports when each system is done, for example to time it.
 
 **Scripting language**
@@ -26,6 +27,7 @@ Notable changes to Aegine, newest first. The format follows [Keep a Changelog](h
 - `spawn`, and `add` with field values.
 - `behavior`, which groups a component with its rules.
 - `none`, `self`, `with`, `each` and `emit ... to` for working with other entities.
+- `on end`, which runs when an entity stops matching, with its last values.
 - Scripts can be edited while the game runs: `ScriptFile` watches a file, and `load` takes source text from anywhere.
 - Limits on steps, queued changes, events and entities, reported through `runtime_errors`.
 
@@ -37,7 +39,8 @@ Notable changes to Aegine, newest first. The format follows [Keep a Changelog](h
 ### Changed
 
 - Names in scripts are looked up once, when the script is compiled. Scripts that read many fields or use many locals run up to twice as fast.
-- `none`, `self`, `with`, `as`, `each` and `to` are now reserved words. Scripts that use them as names for components, events, rules or locals no longer compile.
+- Fibers that wait for a time no longer cost anything until they wake up.
+- `none`, `self`, `with`, `as`, `each`, `to` and `end` are now reserved words. Scripts that use them as names for components, events, rules or locals no longer compile.
 
 ### Fixed
 

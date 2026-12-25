@@ -129,9 +129,57 @@ behavior Regen { delay = 0.5, amount = 5 } for Health {
 | Construct | When its body runs |
 |---|---|
 | `rule` | Every frame, for each entity that matches its filter |
+| `on end` | Once when an entity no longer matches |
 | `on` | For each event with that name. An event with a source reaches only that entity; one without a source reaches every match |
 | `fiber` | Starts once when an entity begins to match, and can pause with `wait` |
 | `behavior` | Groups a component with its rules. `add Regen` attaches the behavior, `remove Regen` detaches it |
+
+### Lifecycle of an entity
+
+Entities have no class with `start`, `update` and `destroy` methods. Rules react to what an entity has, and each of them is optional:
+
+| Moment | Written as | Example |
+|---|---|---|
+| Starts to match | `fiber`, which then runs over time | Slow down, `wait 3.0`, recover |
+| Every frame | `rule` | Movement |
+| Something happens | `on hit` | Take damage |
+| Stops matching | `on end` | Drop loot, undo an effect |
+
+```
+component Position { x = 0.0 }
+component Speed { value = 4.0 }
+component Enemy {}
+component Loot {}
+
+behavior Slow { factor = 0.5 } for Speed {
+    fiber run {
+        Speed.value *= Slow.factor
+        wait 3.0
+        remove Slow
+    }
+    on end { Speed.value /= Slow.factor }
+}
+
+on end for Enemy, Position {
+    spawn { Loot, Position { x = Position.x } }
+}
+```
+
+An entity stops matching when it despawns, loses a component in the `for` list, or gains one in the `without` list. Whether a script or Rust code did it makes no difference. `on end` runs when the rule's turn comes: in the same frame if the change came from an earlier system, otherwise in the next one. It cannot prevent the change.
+
+What the body sees:
+
+- **Components that are gone keep their last values.** Writing to them has no effect after the body ends.
+- **Components that the entity still has are live,** so `Slow` can restore the speed. If the entity died as well, they have the values from the moment it stopped matching.
+- **`has X` tells what is left.** After a despawn it is always false. `self` then refers to a dead entity.
+
+Things to know:
+
+- A rule compares its turns. An entity that comes and goes between two of them, such as a bullet that lives for less than a frame, neither starts a fiber nor ends.
+- If a component is removed and added again in one frame, a fiber and an `on end` rule can disagree about it, because their turns come at different times.
+- When you clear a scene from Rust, call `World::forget_ended` afterwards. Otherwise every enemy drops its loot.
+
+**Prefer an event or a `wait` to checking every frame.** A fiber that waits for a time costs nothing until it wakes up. `wait until` checks its condition every frame. Use events for things that happen at one moment, and fields for things that stay true: an event is lost if nothing listens in the frame it arrives.
 
 ### Working with other entities
 
@@ -226,6 +274,7 @@ flowchart LR
 | A component that is no longer declared | Stays on its entities, unused, until a script declares it again |
 | A fiber that was not edited | Goes on where it was, unless a field of a component it uses changed its type |
 | An edited fiber, or one that failed | Starts again |
+| An `on end` rule with the same filter | Still runs for entities that just stopped matching, with its new body |
 | Events that wait for the next frame | Are delivered, with fields matched by name |
 | Runtime errors of all loaded scripts | Are cleared |
 
@@ -252,6 +301,8 @@ These limits apply to scripts only. Going over one is reported as a runtime erro
 | `MAX_FRAME_COMMANDS` | 1,000,000 | Changes and events queued by one rule in one frame. Fields count, and long strings count as more |
 | `MAX_PENDING_EVENTS` | 10,000 | Events waiting for the next frame |
 | `MAX_ENTITIES` | 100,000 | Living entities, when a script spawns |
+
+An `on end` rule that reaches a limit per frame handles the remaining entities in the next frame.
 
 The limits are per rule, so many heavy rules together can still make a frame slow.
 
@@ -313,6 +364,7 @@ Run a schedule only with the world its scripts were compiled for.
 | `engine-core/src/storage.rs` | Archetypes and columns |
 | `engine-core/src/component.rs` | Component registry |
 | `engine-core/src/value.rs` | `Value`, `Schema`, `Reflect`, `EcsError` |
+| `engine-core/src/watch.rs` | Which entities enter and leave a filter |
 | `engine-core/src/schedule.rs`, `command.rs`, `event.rs` | Frame loop, queued changes, events |
 | `engine-core/src/inspect.rs` | `World::dump` |
 | `engine-script/src/lexer.rs`, `parser.rs`, `check.rs` | Script front end |
