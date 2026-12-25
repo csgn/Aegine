@@ -130,3 +130,25 @@ fn unregistered_component_is_an_error_not_a_panic() {
     );
     assert!(!w.has(e, unknown));
 }
+
+#[test]
+fn fields_can_be_accessed_by_index() {
+    let mut w = World::new();
+    let pos = w.registry.register::<Position>().unwrap();
+    let health = w.registry.register_dynamic(health_schema()).unwrap();
+    let e = w.spawn();
+    for (c, value) in [(pos, Value::Float(2.0)), (health, Value::Int(7))] {
+        assert_eq!(w.get_field_at(e, c, 0), Err(EcsError::MissingComponent));
+        w.add(e, c).unwrap();
+        w.set_field_at(e, c, 0, value.clone()).unwrap();
+        assert_eq!(w.get_field_at(e, c, 0), Ok(value.clone()));
+        let name = w.registry.schema(c).fields[0].name.clone();
+        assert_eq!(w.get_field(e, c, &name), Ok(value.clone()));
+        let wrong = Value::Str("s".into());
+        let mismatch = Err(EcsError::TypeMismatch);
+        assert_eq!(w.set_field_at(e, c, 0, wrong), mismatch);
+        assert_eq!(w.get_field_at(e, c, 9), Err(EcsError::UnknownField));
+        let unknown = Err(EcsError::UnknownField);
+        assert_eq!(w.set_field_at(e, c, 9, value), unknown);
+    }
+}

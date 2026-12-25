@@ -9,7 +9,7 @@ mod lexer;
 mod parser;
 mod run;
 
-use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use engine_core::{FieldDef, Schema, World};
 
@@ -37,7 +37,7 @@ pub fn compile(src: &str, world: &mut World) -> Result<Program, Vec<Diagnostic>>
             .expect("names were checked");
     }
     let events = script.events.into_iter().map(schema);
-    let events: BTreeMap<String, Schema> = events.map(|s| (s.name.clone(), s)).collect();
+    let events: code::Events = events.map(|s| (s.name.clone(), Rc::new(s))).collect();
     if world.resource::<Compiled>().is_none() {
         world.insert_resource(Compiled::default());
     }
@@ -45,10 +45,14 @@ pub fn compile(src: &str, world: &mut World) -> Result<Program, Vec<Diagnostic>>
     let script_index = compiled.scripts;
     compiled.scripts += 1;
     compiled.events.extend(events.clone());
+    let names = code::Names {
+        registry: &world.registry,
+        events: &events,
+    };
+    let rules = script.rules.iter();
+    let rules = rules.map(|rule| run::RuleSystem::new(script_index, rule, &names));
     Ok(Program {
-        script: script_index,
-        rules: script.rules,
-        events,
+        rules: rules.collect(),
     })
 }
 
@@ -56,7 +60,7 @@ pub fn compile(src: &str, world: &mut World) -> Result<Program, Vec<Diagnostic>>
 #[derive(Default)]
 struct Compiled {
     scripts: u32,
-    events: BTreeMap<String, Schema>,
+    events: code::Events,
 }
 
 /// Arguments are passed by position, so every script must declare an event

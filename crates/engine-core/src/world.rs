@@ -4,7 +4,7 @@ use crate::component::{ComponentId, Registry};
 use crate::entity::{Entities, Entity};
 use crate::event::{Event, Events};
 use crate::resource::Resources;
-use crate::storage::{Archetype, TypedColumn};
+use crate::storage::{Archetype, Column, TypedColumn};
 use crate::value::{EcsError, Reflect, Value};
 
 #[derive(Clone, Copy)]
@@ -124,13 +124,8 @@ impl World {
     }
 
     pub fn get_field(&self, e: Entity, c: ComponentId, f: &str) -> Result<Value, EcsError> {
-        let at = self.locate(e)?;
-        self.check_registered(c)?;
-        self.archetypes[at.archetype]
-            .column(c)
-            .ok_or(EcsError::MissingComponent)?
-            .get(at.row, f)
-            .ok_or(EcsError::UnknownField)
+        let (column, row) = self.column(e, c)?;
+        column.get(row, f).ok_or(EcsError::UnknownField)
     }
 
     pub fn set_field(
@@ -140,12 +135,47 @@ impl World {
         f: &str,
         v: Value,
     ) -> Result<(), EcsError> {
+        let (column, row) = self.column_mut(e, c)?;
+        column.set(row, f, v)
+    }
+
+    /// Like `get_field`, with the field's index in the component's schema.
+    /// This is faster.
+    pub fn get_field_at(&self, e: Entity, c: ComponentId, f: usize) -> Result<Value, EcsError> {
+        let (column, row) = self.column(e, c)?;
+        column.get_at(row, f).ok_or(EcsError::UnknownField)
+    }
+
+    /// Like `set_field`, with the field's index in the component's schema.
+    /// This is faster.
+    pub fn set_field_at(
+        &mut self,
+        e: Entity,
+        c: ComponentId,
+        f: usize,
+        v: Value,
+    ) -> Result<(), EcsError> {
+        let (column, row) = self.column_mut(e, c)?;
+        column.set_at(row, f, v)
+    }
+
+    /// The column that holds `c` for `e`, and the row in it.
+    fn column(&self, e: Entity, c: ComponentId) -> Result<(&dyn Column, usize), EcsError> {
         let at = self.locate(e)?;
         self.check_registered(c)?;
-        self.archetypes[at.archetype]
-            .column_mut(c)
-            .ok_or(EcsError::MissingComponent)?
-            .set(at.row, f, v)
+        let column = self.archetypes[at.archetype].column(c);
+        Ok((column.ok_or(EcsError::MissingComponent)?, at.row))
+    }
+
+    fn column_mut(
+        &mut self,
+        e: Entity,
+        c: ComponentId,
+    ) -> Result<(&mut dyn Column, usize), EcsError> {
+        let at = self.locate(e)?;
+        self.check_registered(c)?;
+        let column = self.archetypes[at.archetype].column_mut(c);
+        Ok((column.ok_or(EcsError::MissingComponent)?, at.row))
     }
 
     /// Entities that have all of `with` and none of `without`, in id order.

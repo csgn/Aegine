@@ -71,7 +71,7 @@ pub fn measure(scenario: &Scenario) -> Measurement {
         times,
         allocations: (after.count - before.count) / n,
         allocated: (after.total - before.total) / n,
-        peak: after.peak - unused,
+        peak: (after.peak - unused) as usize,
         growth: (after.live as f64 - before.live as f64) / n as f64,
         systems,
     }
@@ -124,12 +124,20 @@ mod tests {
         };
         assert_eq!((fast.as_str(), slow.as_str()), ("fast", "slow"));
         assert!(*b > *a * 10, "{a:?} {b:?}");
-        // Other tests may allocate at the same time.
         assert!(
             m.allocations >= 1 && m.allocated >= 10_000,
             "{}",
             m.allocated
         );
         assert!(m.peak >= 10_000 * m.times.len());
+    }
+
+    #[test]
+    fn locals_do_not_allocate_one_by_one() {
+        let each = crate::scenarios::SCENARIOS.iter();
+        let mut each = each.filter(|s| s.name == "script/each");
+        let m = measure(each.next().unwrap());
+        // It visits 40,000 pairs of entities.
+        assert!(m.allocations < 1_000, "{}", m.allocations);
     }
 }

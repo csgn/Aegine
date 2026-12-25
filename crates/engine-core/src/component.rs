@@ -23,8 +23,11 @@ pub struct Registry {
 
 impl Registry {
     pub fn register<T: Reflect + Default>(&mut self) -> Result<ComponentId, EcsError> {
-        let id = self.insert(T::schema(), |_| {
-            Box::new(TypedColumn::<T> { rows: Vec::new() })
+        let id = self.insert(T::schema(), |s| {
+            Box::new(TypedColumn::<T> {
+                fields: s.fields.iter().map(|f| f.name.clone()).collect(),
+                rows: Vec::new(),
+            })
         })?;
         self.by_type.insert(TypeId::of::<T>(), id);
         Ok(id)

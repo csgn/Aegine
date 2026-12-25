@@ -1,11 +1,95 @@
-use crate::ast::{Expr, Name, Stmt, StmtKind};
+//! The form of a rule body that runs: a flat list of ops in which every name is
+//! resolved to an id or index.
+
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+use engine_core::{ComponentId, FieldType, Registry, Schema, Value};
+
+use crate::ast::{self, BinaryOp, Name, Stmt, StmtKind, UnaryOp};
 use crate::diagnostic::Pos;
+use crate::run::value_weight;
+
+/// The declared events, by name.
+pub(crate) type Events = BTreeMap<String, Rc<Schema>>;
+
+/// Index of a local, counted from the first one that is visible.
+type Local = usize;
+
+pub(crate) struct Expr {
+    pub(crate) kind: ExprKind,
+    pub(crate) pos: Pos,
+}
+
+pub(crate) enum ExprKind {
+    Literal(Value),
+    Dt,
+    SelfEntity,
+    Local(Local),
+    Field(Field),
+    /// Index of the event's field.
+    EventField(usize),
+    Has(ComponentId),
+    /// The target type is `Int` or `Float`.
+    Convert(FieldType, Box<Expr>),
+    Unary(UnaryOp, Box<Expr>),
+    Binary(BinaryOp, Box<Expr>, Box<Expr>),
+}
+
+/// A component's field, of the entity the body runs for or of another one.
+pub(crate) struct Field {
+    /// The local that holds the other entity.
+    pub(crate) on: Option<Local>,
+    pub(crate) component: ComponentId,
+    pub(crate) index: usize,
+    pub(crate) pos: Pos,
+}
+
+pub(crate) struct Filter {
+    pub(crate) with: Vec<ComponentId>,
+    pub(crate) without: Vec<ComponentId>,
+}
+
+/// A component to add and the fields that differ from its defaults.
+pub(crate) struct Init {
+    pub(crate) component: ComponentId,
+    pub(crate) fields: Vec<(String, Expr)>,
+    /// What the component and its defaults count as towards
+    /// `MAX_FRAME_COMMANDS`.
+    pub(crate) weight: usize,
+}
+
+/// A statement without a body of its own.
+pub(crate) enum Action {
+    /// Adds a local.
+    Let(Expr),
+    Assign {
+        field: Field,
+        op: Option<BinaryOp>,
+        value: Expr,
+    },
+    Emit {
+        event: Rc<Schema>,
+        /// Values that differ from the defaults, by index of the field.
+        fields: Vec<(usize, Expr)>,
+        to: Receiver,
+    },
+    Add(Init),
+    Spawn(Vec<Init>),
+    Remove(ComponentId),
+    Despawn,
+}
+
+pub(crate) enum Receiver {
+    /// The entity the body runs for.
+    SelfEntity,
+    Everyone,
+    One(Expr),
+}
 
 /// One step of a rule body. A flat list can stop at any step and go on later.
-#[derive(Clone, PartialEq, Debug)]
 pub(crate) enum Op {
-    /// Any statement without a body of its own.
-    Do(Stmt),
+    Do(Action, Pos),
     /// Continues at the index if the condition is false.
     JumpIfNot(Expr, usize),
     Jump(usize),
@@ -15,21 +99,14 @@ pub(crate) enum Op {
     /// filter, or else continues at `otherwise`.
     Bind {
         target: Expr,
-        name: String,
-        with: Vec<Name>,
-        without: Vec<Name>,
+        filter: Filter,
         otherwise: usize,
     },
     /// Starts a loop over the entities that match.
-    EachStart {
-        with: Vec<Name>,
-        without: Vec<Name>,
-        pos: Pos,
-    },
+    EachStart(Filter, Pos),
     /// Adds the loop's next entity as a local, or ends the loop and continues
     /// at `end`.
     EachNext {
-        name: String,
         end: usize,
         pos: Pos,
     },
@@ -39,49 +116,98 @@ pub(crate) enum Op {
     WaitUntil(Expr),
 }
 
+impl Expr {
+    /// How many operations evaluating this takes at most.
+    fn cost(&self) -> usize {
+        1 + match &self.kind {
+            ExprKind::Convert(_, e) | ExprKind::Unary(_, e) => e.cost(),
+            ExprKind::Binary(_, left, right) => left.cost() + right.cost(),
+            _ => 0,
+        }
+    }
+}
+
+impl Init {
+    fn cost(&self) -> usize {
+        self.fields.iter().map(|(_, e)| e.cost()).sum()
+    }
+}
+
 impl Op {
     /// Where the op comes from, if it stands for something in the source.
     pub(crate) fn pos(&self) -> Option<Pos> {
         match self {
-            Op::Do(stmt) => Some(stmt.pos),
             Op::JumpIfNot(e, _) | Op::Wait(e) | Op::WaitUntil(e) => Some(e.pos),
             Op::Bind { target, .. } => Some(target.pos),
-            Op::EachStart { pos, .. } | Op::EachNext { pos, .. } => Some(*pos),
+            Op::Do(_, pos) | Op::EachStart(_, pos) | Op::EachNext { pos, .. } => Some(*pos),
             Op::Jump(_) | Op::KeepLocals(_) => None,
         }
     }
 
     /// How many steps the op counts as: one, plus its expressions.
     pub(crate) fn cost(&self) -> usize {
-        let fields = |fields: &[(Name, Expr)]| fields.iter().map(|(_, e)| e.cost()).sum::<usize>();
         1 + match self {
             Op::JumpIfNot(e, _) | Op::Wait(e) | Op::WaitUntil(e) => e.cost(),
-            Op::Bind {
-                target,
-                with,
-                without,
-                ..
-            } => target.cost() + with.len() + without.len(),
-            Op::EachStart { .. } | Op::EachNext { .. } | Op::Jump(_) | Op::KeepLocals(_) => 0,
-            Op::Do(stmt) => match &stmt.kind {
-                StmtKind::Let { value, .. } | StmtKind::Assign { value, .. } => value.cost(),
-                StmtKind::Emit { fields: f, to, .. } => {
-                    fields(f) + to.as_ref().map_or(0, Expr::cost)
+            Op::Bind { target, filter, .. } => {
+                target.cost() + filter.with.len() + filter.without.len()
+            }
+            Op::EachStart(..) | Op::EachNext { .. } | Op::Jump(_) | Op::KeepLocals(_) => 0,
+            Op::Do(action, _) => match action {
+                Action::Let(value) | Action::Assign { value, .. } => value.cost(),
+                Action::Emit { fields, to, .. } => {
+                    let to = match to {
+                        Receiver::One(e) => e.cost(),
+                        Receiver::SelfEntity | Receiver::Everyone => 0,
+                    };
+                    fields.iter().map(|(_, e)| e.cost()).sum::<usize>() + to
                 }
-                StmtKind::Add(init) => fields(&init.fields),
-                StmtKind::Spawn(components) => {
-                    components.iter().map(|init| 1 + fields(&init.fields)).sum()
-                }
-                _ => 0,
+                Action::Add(init) => init.cost(),
+                Action::Spawn(components) => components.iter().map(|init| 1 + init.cost()).sum(),
+                Action::Remove(_) | Action::Despawn => 0,
             },
         }
     }
 }
 
-pub(crate) fn lower(body: &[Stmt]) -> Vec<Op> {
+/// What the names in a checked script stand for.
+pub(crate) struct Names<'a> {
+    pub(crate) registry: &'a Registry,
+    pub(crate) events: &'a Events,
+}
+
+const CHECKED: &str = "the checker finds unknown names";
+
+impl Names<'_> {
+    pub(crate) fn filter(&self, with: &[Name], without: &[Name]) -> Filter {
+        let ids = |names: &[Name]| names.iter().map(|n| self.component(n)).collect();
+        Filter {
+            with: ids(with),
+            without: ids(without),
+        }
+    }
+
+    pub(crate) fn event(&self, name: &Name) -> &Rc<Schema> {
+        &self.events[&name.text]
+    }
+
+    fn component(&self, name: &Name) -> ComponentId {
+        self.registry.id(&name.text).expect(CHECKED)
+    }
+}
+
+fn field_index(schema: &Schema, field: &Name) -> usize {
+    let mut fields = schema.fields.iter();
+    let index = fields.position(|f| f.name == field.text);
+    index.expect(CHECKED)
+}
+
+/// `event` is the name of the event the body handles.
+pub(crate) fn lower(body: &[Stmt], event: Option<&Name>, names: &Names) -> Vec<Op> {
     let mut lowering = Lowering {
+        names,
+        event: event.map(|name| names.event(name).as_ref()),
         ops: Vec::new(),
-        locals: 0,
+        locals: Vec::new(),
     };
     // The locals of the outermost block end with the run itself.
     for stmt in body {
@@ -90,37 +216,40 @@ pub(crate) fn lower(body: &[Stmt]) -> Vec<Op> {
     lowering.ops
 }
 
-struct Lowering {
+struct Lowering<'a> {
+    names: &'a Names<'a>,
+    /// The event the body handles.
+    event: Option<&'a Schema>,
     ops: Vec<Op>,
-    /// How many locals are visible at this point.
-    locals: usize,
+    /// The locals visible at this point.
+    locals: Vec<&'a str>,
 }
 
-impl Lowering {
-    fn block(&mut self, body: &[Stmt]) {
-        let outer = self.locals;
+impl<'a> Lowering<'a> {
+    fn block(&mut self, body: &'a [Stmt]) {
+        let outer = self.locals.len();
         for stmt in body {
             self.stmt(stmt);
         }
-        if self.locals > outer {
+        if self.locals.len() > outer {
             self.ops.push(Op::KeepLocals(outer));
-            self.locals = outer;
+            self.locals.truncate(outer);
         }
     }
 
     /// Lowers a block that begins with one local added by the op before it.
-    fn bound_block(&mut self, body: &[Stmt]) {
-        let outer = self.locals;
-        self.locals += 1;
+    fn bound_block(&mut self, name: &'a Name, body: &'a [Stmt]) {
+        let outer = self.locals.len();
+        self.locals.push(&name.text);
         for stmt in body {
             self.stmt(stmt);
         }
         self.ops.push(Op::KeepLocals(outer));
-        self.locals = outer;
+        self.locals.truncate(outer);
     }
 
     /// Lowers the `else` block, if any, of the branch at `from`.
-    fn otherwise(&mut self, from: usize, body: &[Stmt]) {
+    fn otherwise(&mut self, from: usize, body: &'a [Stmt]) {
         if body.is_empty() {
             self.land(from);
             return;
@@ -132,8 +261,8 @@ impl Lowering {
         self.land(skip);
     }
 
-    fn stmt(&mut self, stmt: &Stmt) {
-        match &stmt.kind {
+    fn stmt(&mut self, stmt: &'a Stmt) {
+        let action = match &stmt.kind {
             StmtKind::If {
                 condition,
                 then,
@@ -141,7 +270,7 @@ impl Lowering {
             } => {
                 let branch = self.jump_if_not(condition);
                 self.block(then);
-                self.otherwise(branch, otherwise);
+                return self.otherwise(branch, otherwise);
             }
             StmtKind::With {
                 target,
@@ -152,21 +281,20 @@ impl Lowering {
                 otherwise,
             } => {
                 let branch = self.ops.len();
-                self.ops.push(Op::Bind {
-                    target: target.clone(),
-                    name: name.text.clone(),
-                    with: with.clone(),
-                    without: without.clone(),
+                let bind = Op::Bind {
+                    target: self.expr(target),
+                    filter: self.names.filter(with, without),
                     otherwise: 0,
-                });
-                self.bound_block(then);
-                self.otherwise(branch, otherwise);
+                };
+                self.ops.push(bind);
+                self.bound_block(name, then);
+                return self.otherwise(branch, otherwise);
             }
             StmtKind::While { condition, body } => {
                 let start = self.jump_if_not(condition);
                 self.block(body);
                 self.ops.push(Op::Jump(start));
-                self.land(start);
+                return self.land(start);
             }
             StmtKind::Each {
                 name,
@@ -175,35 +303,122 @@ impl Lowering {
                 body,
             } => {
                 let pos = stmt.pos;
-                self.ops.push(Op::EachStart {
-                    with: with.clone(),
-                    without: without.clone(),
-                    pos,
-                });
+                let filter = self.names.filter(with, without);
+                self.ops.push(Op::EachStart(filter, pos));
                 let next = self.ops.len();
-                self.ops.push(Op::EachNext {
-                    name: name.text.clone(),
-                    end: 0,
-                    pos,
-                });
-                self.bound_block(body);
+                self.ops.push(Op::EachNext { end: 0, pos });
+                self.bound_block(name, body);
                 self.ops.push(Op::Jump(next));
-                self.land(next);
+                return self.land(next);
             }
-            StmtKind::Wait(seconds) => self.ops.push(Op::Wait(seconds.clone())),
-            StmtKind::WaitUntil(condition) => self.ops.push(Op::WaitUntil(condition.clone())),
-            _ => {
-                if matches!(stmt.kind, StmtKind::Let { .. }) {
-                    self.locals += 1;
+            StmtKind::Wait(seconds) => return self.ops.push(Op::Wait(self.expr(seconds))),
+            StmtKind::WaitUntil(condition) => {
+                return self.ops.push(Op::WaitUntil(self.expr(condition)))
+            }
+            StmtKind::Let { name, value } => {
+                let value = self.expr(value);
+                self.locals.push(&name.text);
+                Action::Let(value)
+            }
+            StmtKind::Assign {
+                on,
+                component,
+                field,
+                op,
+                value,
+            } => Action::Assign {
+                field: self.field(on.as_ref(), component, field),
+                op: *op,
+                value: self.expr(value),
+            },
+            StmtKind::Emit {
+                event,
+                fields,
+                broadcast,
+                to,
+            } => {
+                let event = self.names.event(event);
+                let fields = fields.iter();
+                Action::Emit {
+                    event: Rc::clone(event),
+                    fields: fields
+                        .map(|(name, value)| (field_index(event, name), self.expr(value)))
+                        .collect(),
+                    to: match to {
+                        _ if *broadcast => Receiver::Everyone,
+                        None => Receiver::SelfEntity,
+                        Some(to) => Receiver::One(self.expr(to)),
+                    },
                 }
-                self.ops.push(Op::Do(stmt.clone()));
             }
+            StmtKind::Add(init) => Action::Add(self.init(init)),
+            StmtKind::Spawn(components) => {
+                Action::Spawn(components.iter().map(|init| self.init(init)).collect())
+            }
+            StmtKind::Remove(name) => Action::Remove(self.names.component(name)),
+            StmtKind::Despawn => Action::Despawn,
+        };
+        self.ops.push(Op::Do(action, stmt.pos));
+    }
+
+    fn init(&self, init: &ast::Init) -> Init {
+        let component = self.names.component(&init.component);
+        let defaults = self.names.registry.schema(component).fields.iter();
+        let fields = init.fields.iter();
+        Init {
+            component,
+            fields: fields
+                .map(|(name, value)| (name.text.clone(), self.expr(value)))
+                .collect(),
+            weight: 1 + defaults.map(|f| value_weight(&f.default)).sum::<usize>(),
         }
     }
 
+    fn field(&self, on: Option<&Name>, component: &Name, field: &Name) -> Field {
+        let component = self.names.component(component);
+        Field {
+            on: on.map(|name| self.local(&name.text)),
+            component,
+            index: field_index(self.names.registry.schema(component), field),
+            pos: field.pos,
+        }
+    }
+
+    fn local(&self, name: &str) -> Local {
+        self.locals.iter().position(|n| *n == name).expect(CHECKED)
+    }
+
+    fn expr(&self, e: &ast::Expr) -> Expr {
+        let boxed = |e| Box::new(self.expr(e));
+        let kind = match &e.kind {
+            ast::ExprKind::Literal(v) => ExprKind::Literal(v.clone()),
+            ast::ExprKind::Dt => ExprKind::Dt,
+            ast::ExprKind::SelfEntity => ExprKind::SelfEntity,
+            ast::ExprKind::Local(name) => ExprKind::Local(self.local(name)),
+            ast::ExprKind::Field { component, field } => {
+                ExprKind::Field(self.field(None, component, field))
+            }
+            ast::ExprKind::BoundField {
+                name,
+                component,
+                field,
+            } => ExprKind::Field(self.field(Some(name), component, field)),
+            ast::ExprKind::EventField(field) => {
+                ExprKind::EventField(field_index(self.event.expect(CHECKED), field))
+            }
+            ast::ExprKind::Has(name) => ExprKind::Has(self.names.component(name)),
+            ast::ExprKind::Convert(to, value) => ExprKind::Convert(*to, boxed(value)),
+            ast::ExprKind::Unary(op, value) => ExprKind::Unary(*op, boxed(value)),
+            ast::ExprKind::Binary(op, left, right) => {
+                ExprKind::Binary(*op, boxed(left), boxed(right))
+            }
+        };
+        Expr { kind, pos: e.pos }
+    }
+
     /// Adds a branch whose target `land` sets later. Returns its index.
-    fn jump_if_not(&mut self, condition: &Expr) -> usize {
-        self.ops.push(Op::JumpIfNot(condition.clone(), 0));
+    fn jump_if_not(&mut self, condition: &ast::Expr) -> usize {
+        self.ops.push(Op::JumpIfNot(self.expr(condition), 0));
         self.ops.len() - 1
     }
 
@@ -215,7 +430,7 @@ impl Lowering {
             | Op::Jump(to)
             | Op::Bind { otherwise: to, .. }
             | Op::EachNext { end: to, .. } => *to = here,
-            other => unreachable!("{other:?} does not jump"),
+            _ => unreachable!("only jumps are given a target"),
         }
     }
 }
@@ -228,21 +443,29 @@ mod tests {
     /// One word per op of the first rule's body.
     fn list(src: &str) -> Vec<String> {
         let script = parse(src).unwrap();
-        let ops = lower(&script.rules[0].body);
+        let mut registry = Registry::default();
+        let a = Schema {
+            name: "A".into(),
+            fields: Vec::new(),
+        };
+        registry.register_dynamic(a).unwrap();
+        let names = Names {
+            registry: &registry,
+            events: &Events::new(),
+        };
+        let ops = lower(&script.rules[0].body, None, &names);
         ops.iter()
             .map(|op| match op {
-                Op::Do(stmt) => match &stmt.kind {
-                    StmtKind::Let { .. } => "let".into(),
-                    StmtKind::Assign { .. } => "assign".into(),
-                    StmtKind::Emit { .. } => "emit".into(),
-                    StmtKind::Add(_) => "add".into(),
-                    StmtKind::Remove(_) => "remove".into(),
-                    StmtKind::Despawn => "despawn".into(),
-                    other => panic!("{other:?}"),
+                Op::Do(action, _) => match action {
+                    Action::Let(_) => "let".into(),
+                    Action::Add(_) => "add".into(),
+                    Action::Remove(_) => "remove".into(),
+                    Action::Despawn => "despawn".into(),
+                    Action::Assign { .. } | Action::Emit { .. } | Action::Spawn(_) => panic!(),
                 },
                 Op::JumpIfNot(_, to) => format!("unless -> {to}"),
                 Op::Bind { otherwise, .. } => format!("bind -> {otherwise}"),
-                Op::EachStart { .. } => "each".into(),
+                Op::EachStart(..) => "each".into(),
                 Op::EachNext { end, .. } => format!("next -> {end}"),
                 Op::Jump(to) => format!("goto {to}"),
                 Op::KeepLocals(n) => format!("keep {n}"),

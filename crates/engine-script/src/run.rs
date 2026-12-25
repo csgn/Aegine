@@ -3,12 +3,11 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use engine_core::{
-    Commands, ComponentId, ComponentInit, EcsError, Entity, Event, FieldType, Schedule, Schema,
-    Value, World,
+    Commands, ComponentInit, EcsError, Entity, Event, FieldType, Schedule, Schema, Value, World,
 };
 
-use crate::ast::*;
-use crate::code::{lower, Op};
+use crate::ast::{BinaryOp, Name, Rule, Trigger, UnaryOp};
+use crate::code::{lower, Action, Expr, ExprKind, Field, Filter, Init, Names, Op, Receiver};
 use crate::diagnostic::Pos;
 use crate::fiber::Fibers;
 
@@ -81,27 +80,15 @@ pub fn runtime_errors(world: &World) -> &[RuntimeError] {
 
 /// A checked script, ready to run.
 pub struct Program {
-    pub(crate) script: u32,
-    pub(crate) rules: Vec<Rule>,
-    /// The declared events, by name.
-    pub(crate) events: BTreeMap<String, Schema>,
+    pub(crate) rules: Vec<RuleSystem>,
 }
 
 impl Program {
     /// Adds every rule to `schedule` as a system, in source order. Step that
     /// schedule only with the world the script was compiled for.
     pub fn install(self, schedule: &mut Schedule) {
-        let events = Rc::new(self.events);
-        for mut rule in self.rules {
-            let name = rule.name.text.clone();
-            let code = lower(&std::mem::take(&mut rule.body));
-            let system = RuleSystem {
-                script: self.script,
-                costs: code.iter().map(Op::cost).collect(),
-                code,
-                rule,
-                events: Rc::clone(&events),
-            };
+        for system in self.rules {
+            let name = system.name.text.clone();
             let mut fibers = Fibers::default();
             schedule.add(&name, move |w: &mut World, c: &mut Commands, dt: f64| {
                 system.step(&mut fibers, w, c, dt);
@@ -127,15 +114,40 @@ pub(crate) struct Usage {
 /// A rule as the schedule runs it.
 pub(crate) struct RuleSystem {
     script: u32,
-    /// Its body was moved to `code`.
-    rule: Rule,
+    name: Name,
+    start: Start,
+    filter: Filter,
     pub(crate) code: Vec<Op>,
     /// How many steps each op counts as.
     pub(crate) costs: Vec<usize>,
-    pub(crate) events: Rc<BTreeMap<String, Schema>>,
+}
+
+/// When a rule's body runs.
+enum Start {
+    EveryFrame,
+    OnEvent(Rc<Schema>),
+    Fiber,
 }
 
 impl RuleSystem {
+    /// `rule` must have passed the checker.
+    pub(crate) fn new(script: u32, rule: &Rule, names: &Names) -> RuleSystem {
+        let (start, event) = match &rule.trigger {
+            Trigger::Frame => (Start::EveryFrame, None),
+            Trigger::Fiber => (Start::Fiber, None),
+            Trigger::Event(name) => (Start::OnEvent(Rc::clone(names.event(name))), Some(name)),
+        };
+        let code = lower(&rule.body, event, names);
+        RuleSystem {
+            script,
+            name: rule.name.clone(),
+            start,
+            filter: names.filter(&rule.with, &rule.without),
+            costs: code.iter().map(Op::cost).collect(),
+            code,
+        }
+    }
+
     /// Runs one frame.
     fn step(&self, fibers: &mut Fibers, world: &mut World, commands: &mut Commands, dt: f64) {
         let mut usage = Usage::default();
@@ -147,12 +159,12 @@ impl RuleSystem {
         let mut refused = Vec::new();
         commands.apply_with(world, |i, e, error| refused.push((i, e, error)));
         for (i, e, error) in refused {
-            let pos = usage.queued.get(i).copied().unwrap_or(self.rule.name.pos);
+            let pos = usage.queued.get(i).copied().unwrap_or(self.name.pos);
             self.report(world, (pos, RuntimeErrorKind::Ecs(error)), Some(e));
         }
     }
 
-    /// Fails only if the rule cannot run or must stop for this frame.
+    /// Fails only if the rule must stop for this frame.
     fn run(
         &self,
         fibers: &mut Fibers,
@@ -161,40 +173,34 @@ impl RuleSystem {
         dt: f64,
         usage: &mut Usage,
     ) -> Result<(), Failure> {
-        let with = component_ids(world, &self.rule.with)?;
-        let without = component_ids(world, &self.rule.without)?;
-        let name = match &self.rule.trigger {
-            Trigger::Event(name) => name,
-            Trigger::Frame => {
-                for entity in world.query(&with, &without) {
+        let Filter { with, without } = &self.filter;
+        let schema = match &self.start {
+            Start::OnEvent(schema) => schema,
+            Start::EveryFrame => {
+                for entity in world.query(with, without) {
                     self.run_once(world, commands, dt, entity, None, usage)?;
                 }
                 return Ok(());
             }
-            Trigger::Fiber => {
-                let matching = world.query(&with, &without);
+            Start::Fiber => {
+                let matching = world.query(with, without);
                 return fibers.step(self, &matching, world, commands, dt, usage);
             }
         };
-        let schema = &self.events[&name.text];
-        let received: Vec<Event> = world.events(&name.text).into_iter().cloned().collect();
+        let received: Vec<Event> = world.events(&schema.name).into_iter().cloned().collect();
         for event in received {
             if !args_match(schema, &event.args) {
-                let failure = (self.rule.name.pos, RuntimeErrorKind::BadEventArgs);
+                let failure = (self.name.pos, RuntimeErrorKind::BadEventArgs);
                 self.report(world, failure, event.source);
                 continue;
             }
             let mut targets = match event.source {
                 Some(e) => vec![e],
-                None => world.query(&with, &without),
+                None => world.query(with, without),
             };
-            // Dead entities have no components, so this drops them too.
-            targets.retain(|&e| {
-                with.iter().all(|&c| world.has(e, c)) && !without.iter().any(|&c| world.has(e, c))
-            });
+            targets.retain(|&e| matches(world, e, &self.filter));
             for entity in targets {
-                let event = Some((schema, event.args.as_slice()));
-                self.run_once(world, commands, dt, entity, event, usage)?;
+                self.run_once(world, commands, dt, entity, Some(&event.args), usage)?;
             }
         }
         Ok(())
@@ -203,7 +209,7 @@ impl RuleSystem {
     /// Fails if the rule has used up its steps for this frame.
     pub(crate) fn check_steps(&self, usage: &Usage) -> Result<(), Failure> {
         if usage.steps >= MAX_FRAME_STEPS {
-            return Err((self.rule.name.pos, RuntimeErrorKind::TooManyFrameSteps));
+            return Err((self.name.pos, RuntimeErrorKind::TooManyFrameSteps));
         }
         Ok(())
     }
@@ -216,14 +222,13 @@ impl RuleSystem {
         commands: &mut Commands,
         dt: f64,
         entity: Entity,
-        event: Option<(&Schema, &[Value])>,
+        event: Option<&[Value]>,
         usage: &mut Usage,
     ) -> Result<(), Failure> {
         self.check_steps(usage)?;
         let mut body = Body {
             world,
             commands,
-            events: &self.events,
             event,
             dt,
             entity,
@@ -250,7 +255,7 @@ impl RuleSystem {
         } else {
             log.push(RuntimeError {
                 script: self.script,
-                rule: self.rule.name.text.clone(),
+                rule: self.name.text.clone(),
                 pos,
                 kind,
                 entity,
@@ -265,13 +270,9 @@ fn args_match(schema: &Schema, args: &[Value]) -> bool {
     types.eq(args.iter().map(Value::ty))
 }
 
-fn component_ids(world: &World, names: &[Name]) -> Result<Vec<ComponentId>, Failure> {
-    names.iter().map(|n| component_id(world, n)).collect()
-}
-
-fn component_id(world: &World, name: &Name) -> Result<ComponentId, Failure> {
-    let unknown = RuntimeErrorKind::Ecs(EcsError::UnknownComponent);
-    world.registry.id(&name.text).ok_or((name.pos, unknown))
+/// Dead entities have no components, so they never match.
+fn matches(world: &World, e: Entity, filter: &Filter) -> bool {
+    filter.with.iter().all(|&c| world.has(e, c)) && !filter.without.iter().any(|&c| world.has(e, c))
 }
 
 /// How far a body has run for one entity.
@@ -279,7 +280,7 @@ fn component_id(world: &World, name: &Name) -> Result<ComponentId, Failure> {
 pub(crate) struct Frame {
     /// Index of the next op.
     at: usize,
-    locals: Vec<(String, Value)>,
+    locals: Vec<Value>,
     /// The `each` loops being run, innermost last: the entities and how many
     /// of them are done.
     loops: Vec<(Rc<[Entity]>, usize)>,
@@ -298,9 +299,8 @@ pub(crate) enum Outcome {
 pub(crate) struct Body<'a> {
     pub(crate) world: &'a mut World,
     pub(crate) commands: &'a mut Commands,
-    pub(crate) events: &'a BTreeMap<String, Schema>,
-    /// Declaration and arguments of the event being handled.
-    pub(crate) event: Option<(&'a Schema, &'a [Value])>,
+    /// Arguments of the event being handled.
+    pub(crate) event: Option<&'a [Value]>,
     pub(crate) dt: f64,
     pub(crate) entity: Entity,
     pub(crate) frame: &'a mut Frame,
@@ -323,7 +323,7 @@ impl Body<'_> {
             self.usage.steps += system.costs[at];
             self.frame.at += 1;
             match op {
-                Op::Do(stmt) => self.stmt(stmt)?,
+                Op::Do(action, pos) => self.act(action, *pos)?,
                 Op::JumpIfNot(condition, to) => {
                     if !self.condition(condition)? {
                         self.frame.at = *to;
@@ -331,32 +331,29 @@ impl Body<'_> {
                 }
                 Op::Bind {
                     target,
-                    name,
-                    with,
-                    without,
+                    filter,
                     otherwise,
                 } => match self.entity_value(target)? {
-                    Some(e) if self.matches(e, with, without)? => self.bind(name, e),
+                    Some(e) if matches(self.world, e, filter) => self.bind(e),
                     _ => self.frame.at = *otherwise,
                 },
-                Op::EachStart { with, without, .. } => {
+                Op::EachStart(filter, _) => {
                     let entities = match self.usage.matches.get(&at) {
                         Some(entities) => Rc::clone(entities),
                         None => {
-                            let with = component_ids(self.world, with)?;
-                            let without = component_ids(self.world, without)?;
-                            let entities: Rc<[Entity]> = self.world.query(&with, &without).into();
+                            let entities = self.world.query(&filter.with, &filter.without);
+                            let entities: Rc<[Entity]> = entities.into();
                             self.usage.matches.insert(at, Rc::clone(&entities));
                             entities
                         }
                     };
                     self.frame.loops.push((entities, 0));
                 }
-                Op::EachNext { name, end, .. } => {
+                Op::EachNext { end, .. } => {
                     let (entities, done) = self.frame.loops.last_mut().expect("a loop is running");
                     if let Some(&e) = entities.get(*done) {
                         *done += 1;
-                        self.bind(name, e);
+                        self.bind(e);
                         // The loop ends by itself, so `MAX_STEPS` does not apply
                         // to it. What other entities have used up does not count:
                         // failing would end a fiber that did nothing wrong.
@@ -383,109 +380,73 @@ impl Body<'_> {
         Ok(Outcome::Finished)
     }
 
-    /// Dead entities have no components, so they never match.
-    fn matches(&self, e: Entity, with: &[Name], without: &[Name]) -> Result<bool, Failure> {
-        for (names, want) in [(with, true), (without, false)] {
-            for name in names {
-                if self.world.has(e, component_id(self.world, name)?) != want {
-                    return Ok(false);
-                }
-            }
-        }
-        Ok(true)
+    fn bind(&mut self, e: Entity) {
+        self.frame.locals.push(Value::Entity(Some(e)));
     }
 
-    fn bind(&mut self, name: &str, e: Entity) {
-        let local = (name.to_owned(), Value::Entity(Some(e)));
-        self.frame.locals.push(local);
-    }
-
-    fn stmt(&mut self, stmt: &Stmt) -> Result<(), Failure> {
-        match &stmt.kind {
-            StmtKind::Let { name, value } => {
+    fn act(&mut self, action: &Action, pos: Pos) -> Result<(), Failure> {
+        match action {
+            Action::Let(value) => {
                 let value = self.eval(value)?;
-                self.frame.locals.push((name.text.clone(), value));
+                self.frame.locals.push(value);
             }
-            StmtKind::Assign {
-                on,
-                component,
-                field,
-                op,
-                value,
-            } => {
-                let entity = on.as_ref().map_or(self.entity, |name| self.bound(name));
+            Action::Assign { field, op, value } => {
                 let mut value = self.eval(value)?;
                 if let Some(op) = op {
-                    let old = self.field(entity, component, field)?;
-                    value = binary(*op, old, value).map_err(|kind| (stmt.pos, kind))?;
+                    value = binary(*op, self.field(field)?, value).map_err(|kind| (pos, kind))?;
                 }
-                let id = component_id(self.world, component)?;
                 self.world
-                    .set_field(entity, id, &field.text, value)
+                    .set_field_at(self.owner(field), field.component, field.index, value)
                     .map_err(|e| (field.pos, RuntimeErrorKind::Ecs(e)))?;
             }
-            StmtKind::If { .. }
-            | StmtKind::While { .. }
-            | StmtKind::With { .. }
-            | StmtKind::Each { .. }
-            | StmtKind::Wait(_)
-            | StmtKind::WaitUntil(_) => unreachable!("lowered to other ops"),
-            StmtKind::Emit {
-                event,
-                fields,
-                broadcast,
-                to,
-            } => {
-                let schema = &self.events[&event.text];
-                let mut args: Vec<Value> =
-                    schema.fields.iter().map(|f| f.default.clone()).collect();
-                for (name, value) in fields {
-                    args[field_index(schema, name)] = self.eval(value)?;
+            Action::Emit { event, fields, to } => {
+                let defaults = event.fields.iter().map(|f| f.default.clone());
+                let mut args: Vec<Value> = defaults.collect();
+                for (index, value) in fields {
+                    args[*index] = self.eval(value)?;
                 }
                 let weight = args.iter().map(value_weight).sum::<usize>();
-                self.charge(stmt.pos, 1 + weight)?;
+                self.charge(pos, 1 + weight)?;
                 let source = match to {
-                    _ if *broadcast => None,
-                    None => Some(self.entity),
-                    Some(to) => match self.entity_value(to)? {
+                    Receiver::Everyone => None,
+                    Receiver::SelfEntity => Some(self.entity),
+                    Receiver::One(to) => match self.entity_value(to)? {
                         // An event without a source would reach every entity.
                         None => return Ok(()),
                         target => target,
                     },
                 };
                 if self.world.pending_events() >= MAX_PENDING_EVENTS {
-                    return Err((stmt.pos, RuntimeErrorKind::TooManyEvents));
+                    return Err((pos, RuntimeErrorKind::TooManyEvents));
                 }
                 self.world.emit(Event {
-                    name: event.text.clone(),
+                    name: event.name.clone(),
                     args,
                     source,
                 });
             }
-            StmtKind::Add(init) => {
+            Action::Add(init) => {
                 let (component, fields) = self.init(init)?;
-                let weight = self.weight(component, &fields);
-                self.queue(stmt.pos, 1 + weight)?;
+                self.queue(pos, weight(init, &fields))?;
                 self.commands.add_with(self.entity, component, fields);
             }
-            StmtKind::Spawn(components) => {
-                let components = components.iter().map(|init| self.init(init));
+            Action::Spawn(inits) => {
+                let components = inits.iter().map(|init| self.init(init));
                 let components: Vec<ComponentInit> = components.collect::<Result<_, _>>()?;
                 if self.world.entity_count() + self.commands.pending_spawns() >= MAX_ENTITIES {
-                    return Err((stmt.pos, RuntimeErrorKind::TooManyEntities));
+                    return Err((pos, RuntimeErrorKind::TooManyEntities));
                 }
-                let weights = components.iter().map(|(c, f)| 1 + self.weight(*c, f));
-                let weight = weights.sum::<usize>();
-                self.queue(stmt.pos, 1 + weight)?;
+                let weights = inits.iter().zip(&components);
+                let weights = weights.map(|(init, (_, fields))| weight(init, fields));
+                self.queue(pos, 1 + weights.sum::<usize>())?;
                 self.commands.spawn(components);
             }
-            StmtKind::Remove(name) => {
-                let id = component_id(self.world, name)?;
-                self.queue(stmt.pos, 1)?;
-                self.commands.remove(self.entity, id);
+            Action::Remove(component) => {
+                self.queue(pos, 1)?;
+                self.commands.remove(self.entity, *component);
             }
-            StmtKind::Despawn => {
-                self.queue(stmt.pos, 1)?;
+            Action::Despawn => {
+                self.queue(pos, 1)?;
                 self.commands.despawn(self.entity);
             }
         }
@@ -499,14 +460,6 @@ impl Body<'_> {
         Ok(())
     }
 
-    /// What a component with these fields and defaults takes to create.
-    fn weight(&self, c: ComponentId, fields: &[(String, Value)]) -> usize {
-        let defaults = self.world.registry.schema(c).fields.iter();
-        let fields = fields.iter().map(|(_, v)| v);
-        let values = defaults.map(|f| &f.default).chain(fields);
-        values.map(value_weight).sum()
-    }
-
     fn charge(&mut self, pos: Pos, weight: usize) -> Result<(), Failure> {
         if self.usage.commands + weight > MAX_FRAME_COMMANDS {
             return Err((pos, RuntimeErrorKind::TooManyCommands));
@@ -516,29 +469,23 @@ impl Body<'_> {
     }
 
     fn init(&self, init: &Init) -> Result<ComponentInit, Failure> {
-        let id = component_id(self.world, &init.component)?;
         let fields = init.fields.iter();
-        let fields = fields.map(|(name, value)| Ok((name.text.clone(), self.eval(value)?)));
-        Ok((id, fields.collect::<Result<_, _>>()?))
+        let fields = fields.map(|(name, value)| Ok((name.clone(), self.eval(value)?)));
+        Ok((init.component, fields.collect::<Result<_, _>>()?))
     }
 
-    fn local(&self, name: &str) -> &Value {
-        let local = self.frame.locals.iter().find(|(n, _)| n == name);
-        &local.expect("checked by compile").1
-    }
-
-    /// The entity a `with` or `each` calls `name`.
-    fn bound(&self, name: &Name) -> Entity {
-        match self.local(&name.text) {
-            Value::Entity(Some(e)) => *e,
-            other => unreachable!("'{}' is bound to {other:?}", name.text),
+    /// The entity whose field this is.
+    fn owner(&self, field: &Field) -> Entity {
+        match field.on.map(|local| &self.frame.locals[local]) {
+            None => self.entity,
+            Some(Value::Entity(Some(e))) => *e,
+            Some(other) => unreachable!("a bound name holds {other:?}"),
         }
     }
 
-    fn field(&self, e: Entity, component: &Name, field: &Name) -> Result<Value, Failure> {
-        let id = component_id(self.world, component)?;
+    fn field(&self, field: &Field) -> Result<Value, Failure> {
         self.world
-            .get_field(e, id, &field.text)
+            .get_field_at(self.owner(field), field.component, field.index)
             .map_err(|e| (field.pos, RuntimeErrorKind::Ecs(e)))
     }
 
@@ -562,21 +509,12 @@ impl Body<'_> {
             ExprKind::Literal(v) => v.clone(),
             ExprKind::Dt => Value::Float(self.dt),
             ExprKind::SelfEntity => Value::Entity(Some(self.entity)),
-            ExprKind::Local(name) => self.local(name).clone(),
-            ExprKind::Field { component, field } => self.field(self.entity, component, field)?,
-            ExprKind::BoundField {
-                name,
-                component,
-                field,
-            } => self.field(self.bound(name), component, field)?,
-            ExprKind::EventField(field) => {
-                let (schema, args) = self.event.expect("checked by compile");
-                args[field_index(schema, field)].clone()
+            ExprKind::Local(local) => self.frame.locals[*local].clone(),
+            ExprKind::Field(field) => self.field(field)?,
+            ExprKind::EventField(index) => {
+                self.event.expect("the checker allows it only in `on`")[*index].clone()
             }
-            ExprKind::Has(name) => {
-                let id = component_id(self.world, name)?;
-                Value::Bool(self.world.has(self.entity, id))
-            }
+            ExprKind::Has(component) => Value::Bool(self.world.has(self.entity, *component)),
             ExprKind::Convert(to, value) => match (to, self.eval(value)?) {
                 (FieldType::Int, Value::Float(v)) => Value::Int(v as i64),
                 (FieldType::Float, Value::Int(v)) => Value::Float(v as f64),
@@ -604,17 +542,17 @@ impl Body<'_> {
     }
 }
 
-fn value_weight(v: &Value) -> usize {
+/// What a component with these values, besides its defaults, counts as towards
+/// `MAX_FRAME_COMMANDS`.
+fn weight(init: &Init, fields: &[(String, Value)]) -> usize {
+    init.weight + fields.iter().map(|(_, v)| value_weight(v)).sum::<usize>()
+}
+
+pub(crate) fn value_weight(v: &Value) -> usize {
     match v {
         Value::Str(s) => 1 + s.len() / 64,
         _ => 1,
     }
-}
-
-fn field_index(schema: &Schema, field: &Name) -> usize {
-    let mut fields = schema.fields.iter();
-    let index = fields.position(|f| f.name == field.text);
-    index.expect("checked by compile")
 }
 
 /// `compile` rules this out unless a component's `Reflect` implementation

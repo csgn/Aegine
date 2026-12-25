@@ -1,12 +1,18 @@
-//! Counts what the program allocates.
+//! Counts what the current thread allocates.
 
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::cell::Cell;
 
-static COUNT: AtomicUsize = AtomicUsize::new(0);
-static TOTAL: AtomicUsize = AtomicUsize::new(0);
-static LIVE: AtomicUsize = AtomicUsize::new(0);
-static PEAK: AtomicUsize = AtomicUsize::new(0);
+thread_local! {
+    static USAGE: Cell<Usage> = const {
+        Cell::new(Usage {
+            count: 0,
+            total: 0,
+            live: 0,
+            peak: 0,
+        })
+    };
+}
 
 struct Counting;
 
@@ -14,10 +20,18 @@ struct Counting;
 static ALLOCATOR: Counting = Counting;
 
 fn allocated(bytes: usize) {
-    COUNT.fetch_add(1, Relaxed);
-    TOTAL.fetch_add(bytes, Relaxed);
-    let live = LIVE.fetch_add(bytes, Relaxed) + bytes;
-    PEAK.fetch_max(live, Relaxed);
+    let mut u = USAGE.get();
+    u.count += 1;
+    u.total += bytes;
+    u.live += bytes as isize;
+    u.peak = u.peak.max(u.live);
+    USAGE.set(u);
+}
+
+fn freed(bytes: usize) {
+    let mut u = USAGE.get();
+    u.live -= bytes as isize;
+    USAGE.set(u);
 }
 
 // SAFETY: every call is passed on to `System` unchanged. A `realloc` counts as
@@ -29,12 +43,12 @@ unsafe impl GlobalAlloc for Counting {
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        LIVE.fetch_sub(layout.size(), Relaxed);
+        freed(layout.size());
         System.dealloc(ptr, layout)
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        LIVE.fetch_sub(layout.size(), Relaxed);
+        freed(layout.size());
         allocated(size);
         System.realloc(ptr, layout, size)
     }
@@ -46,21 +60,19 @@ pub struct Usage {
     pub count: usize,
     /// Bytes allocated so far, including freed ones.
     pub total: usize,
-    /// Bytes in use now.
-    pub live: usize,
+    /// Bytes in use now. Memory from another thread that this one freed can make
+    /// it negative.
+    pub live: isize,
     /// The most bytes in use at once since `reset_peak`.
-    pub peak: usize,
+    pub peak: isize,
 }
 
 pub fn usage() -> Usage {
-    Usage {
-        count: COUNT.load(Relaxed),
-        total: TOTAL.load(Relaxed),
-        live: LIVE.load(Relaxed),
-        peak: PEAK.load(Relaxed),
-    }
+    USAGE.get()
 }
 
 pub fn reset_peak() {
-    PEAK.store(LIVE.load(Relaxed), Relaxed);
+    let mut u = USAGE.get();
+    u.peak = u.live;
+    USAGE.set(u);
 }

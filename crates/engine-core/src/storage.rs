@@ -20,6 +20,10 @@ pub trait Column {
     fn move_to(&mut self, row: usize, dst: &mut dyn Column);
     fn get(&self, row: usize, field: &str) -> Option<Value>;
     fn set(&mut self, row: usize, field: &str, v: Value) -> Result<(), EcsError>;
+    /// Like `get`, with the field's index in the component's schema.
+    fn get_at(&self, row: usize, field: usize) -> Option<Value>;
+    /// Like `set`, with the field's index in the component's schema.
+    fn set_at(&mut self, row: usize, field: usize, v: Value) -> Result<(), EcsError>;
     fn as_any(&self) -> &dyn Any;
     fn as_any_mut(&mut self) -> &mut dyn Any;
 }
@@ -28,6 +32,8 @@ const COLUMN_MISMATCH: &str = "move_to between columns of different components";
 
 /// Column of a component compiled in Rust.
 pub(crate) struct TypedColumn<T> {
+    /// Field names in schema order.
+    pub(crate) fields: Vec<String>,
     pub(crate) rows: Vec<T>,
 }
 
@@ -58,6 +64,15 @@ impl<T: Reflect + Default> Column for TypedColumn<T> {
 
     fn set(&mut self, row: usize, field: &str, v: Value) -> Result<(), EcsError> {
         self.rows[row].set(field, v)
+    }
+
+    fn get_at(&self, row: usize, field: usize) -> Option<Value> {
+        self.get(row, self.fields.get(field)?)
+    }
+
+    fn set_at(&mut self, row: usize, field: usize, v: Value) -> Result<(), EcsError> {
+        let name = self.fields.get(field).ok_or(EcsError::UnknownField)?;
+        self.rows[row].set(name, v)
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -104,16 +119,25 @@ impl Column for DynColumn {
     }
 
     fn get(&self, row: usize, field: &str) -> Option<Value> {
-        let i = self.field_index(field)?;
-        Some(self.rows.get(row)?[i].clone())
+        self.get_at(row, self.field_index(field)?)
     }
 
     fn set(&mut self, row: usize, field: &str, v: Value) -> Result<(), EcsError> {
         let i = self.field_index(field).ok_or(EcsError::UnknownField)?;
-        if v.ty() != self.fields[i].default.ty() {
+        self.set_at(row, i, v)
+    }
+
+    fn get_at(&self, row: usize, field: usize) -> Option<Value> {
+        self.rows.get(row)?.get(field).cloned()
+    }
+
+    fn set_at(&mut self, row: usize, field: usize, v: Value) -> Result<(), EcsError> {
+        let old = self.rows[row].get_mut(field);
+        let old = old.ok_or(EcsError::UnknownField)?;
+        if v.ty() != old.ty() {
             return Err(EcsError::TypeMismatch);
         }
-        self.rows[row][i] = v;
+        *old = v;
         Ok(())
     }
 

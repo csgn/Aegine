@@ -73,7 +73,6 @@ impl Fibers {
             let mut body = Body {
                 world,
                 commands,
-                events: &system.events,
                 event: None,
                 dt,
                 entity,
