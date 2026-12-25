@@ -1,7 +1,7 @@
 mod common;
 
 use common::{health_schema, Position};
-use engine_core::{Value, World};
+use engine_core::{FieldDef, Schema, Value, World};
 use serde_json::json;
 
 #[test]
@@ -39,4 +39,26 @@ fn dump_is_sorted_by_id_and_skips_dead_entities() {
     );
     w.spawn();
     assert_eq!(w.dump()["entities"][1]["gen"], json!(1));
+}
+
+#[test]
+fn dump_writes_entity_values_as_id_and_generation() {
+    let mut w = World::new();
+    let link = Schema {
+        name: "Link".into(),
+        fields: ["a", "b"]
+            .map(|n| FieldDef {
+                name: n.into(),
+                default: Value::Entity(None),
+            })
+            .into(),
+    };
+    let link = w.registry.register_dynamic(link).unwrap();
+    let e = w.spawn();
+    w.add(e, link).unwrap();
+    w.set_field(e, link, "b", Value::Entity(Some(e))).unwrap();
+    assert_eq!(
+        w.dump()["entities"][0]["components"]["Link"],
+        json!({"a": null, "b": {"id": 0, "gen": 0}})
+    );
 }

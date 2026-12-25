@@ -1,4 +1,4 @@
-use engine_core::{EcsError, FieldDef, Reflect, Value, World};
+use engine_core::{EcsError, Entity, FieldDef, Reflect, Value, World};
 
 #[derive(Reflect, Default)]
 struct Health {
@@ -101,4 +101,19 @@ fn component_may_implement_drop() {
         Droppable::schema().fields[0].default,
         Value::Str(String::new())
     );
+}
+
+#[derive(Reflect, Default)]
+struct Follow {
+    target: Option<Entity>,
+}
+
+#[test]
+fn entity_fields_are_reflected() {
+    assert_eq!(Follow::schema().fields[0].default, Value::Entity(None));
+    let e = World::new().spawn();
+    let mut f = Follow::default();
+    f.set("target", Value::Entity(Some(e))).unwrap();
+    assert_eq!(f.get("target"), Some(Value::Entity(Some(e))));
+    assert_eq!(f.set("target", Value::Int(0)), Err(EcsError::TypeMismatch));
 }

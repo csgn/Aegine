@@ -3,10 +3,13 @@
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::ext::IdentExt;
-use syn::{parse_macro_input, Data, DeriveInput, Error, Fields, Ident, Type};
+use syn::{
+    parse_macro_input, Data, DeriveInput, Error, Fields, GenericArgument, Ident, PathArguments,
+    PathSegment, Type,
+};
 
 /// Implements `engine_core::Reflect` for a struct whose fields are `f64`,
-/// `i64`, `bool` or `String`. Schema defaults come from the struct's `Default`.
+/// `i64`, `bool`, `String` or `Option<Entity>`. Schema defaults come from the struct's `Default`.
 #[proc_macro_derive(Reflect)]
 pub fn derive_reflect(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
@@ -111,6 +114,7 @@ fn value_variant(ty: &Type) -> syn::Result<Ident> {
                 "i64" => Some("Int"),
                 "bool" => Some("Bool"),
                 "String" => Some("Str"),
+                "Option" if holds_entity(last) => Some("Entity"),
                 _ => None,
             };
             if let Some(variant) = variant {
@@ -120,6 +124,28 @@ fn value_variant(ty: &Type) -> syn::Result<Ident> {
     }
     Err(Error::new_spanned(
         ty,
-        "Reflect supports only f64, i64, bool and String fields",
+        "Reflect supports only f64, i64, bool, String and Option<Entity> fields",
     ))
+}
+
+/// Whether the only type argument of `option` is `Entity`.
+fn holds_entity(option: &PathSegment) -> bool {
+    let PathArguments::AngleBracketed(args) = &option.arguments else {
+        return false;
+    };
+    let mut args = args.args.iter();
+    let (Some(GenericArgument::Type(arg)), None) = (args.next(), args.next()) else {
+        return false;
+    };
+    let mut ty = arg;
+    while let Type::Group(group) = ty {
+        ty = &group.elem;
+    }
+    let Type::Path(path) = ty else {
+        return false;
+    };
+    path.path
+        .segments
+        .last()
+        .is_some_and(|s| s.ident == "Entity")
 }

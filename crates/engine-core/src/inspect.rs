@@ -40,5 +40,9 @@ fn to_json(v: Value) -> Json {
         Value::Int(v) => json!(v),
         Value::Bool(v) => json!(v),
         Value::Str(v) => json!(v),
+        Value::Entity(v) => v.map_or(
+            Json::Null,
+            |e| json!({ "id": e.index, "gen": e.generation }),
+        ),
     }
 }

@@ -1,5 +1,7 @@
 use std::fmt;
 
+use crate::entity::Entity;
+
 /// A dynamically typed field value.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Value {
@@ -7,6 +9,8 @@ pub enum Value {
     Int(i64),
     Bool(bool),
     Str(String),
+    /// A reference to an entity, which may have died since, or to none.
+    Entity(Option<Entity>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -15,6 +19,7 @@ pub enum FieldType {
     Int,
     Bool,
     Str,
+    Entity,
 }
 
 impl Value {
@@ -24,6 +29,7 @@ impl Value {
             Value::Int(_) => FieldType::Int,
             Value::Bool(_) => FieldType::Bool,
             Value::Str(_) => FieldType::Str,
+            Value::Entity(_) => FieldType::Entity,
         }
     }
 }
