@@ -219,6 +219,7 @@ impl Body<'_> {
                 }
                 Op::Jump(to) => self.frame.at = *to,
                 Op::KeepLocals(n) => self.frame.locals.truncate(*n),
+                Op::Wait(_) | Op::WaitUntil(_) => unreachable!("rejected by compile"),
             }
         }
         Ok(())
@@ -246,7 +247,10 @@ impl Body<'_> {
                     .set_field(self.entity, id, &field.text, value)
                     .map_err(|e| (field.pos, RuntimeErrorKind::Ecs(e)))?;
             }
-            StmtKind::If { .. } => unreachable!("lowered to jumps"),
+            StmtKind::If { .. }
+            | StmtKind::While { .. }
+            | StmtKind::Wait(_)
+            | StmtKind::WaitUntil(_) => unreachable!("lowered to other ops"),
             StmtKind::Emit {
                 event,
                 fields,

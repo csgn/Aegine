@@ -16,6 +16,7 @@ pub(crate) fn check(script: &Script, registry: &Registry) -> Vec<Diagnostic> {
         events: BTreeMap::new(),
         with: Vec::new(),
         event: None,
+        in_fiber: false,
         locals: Vec::new(),
         errors: Vec::new(),
     };
@@ -34,6 +35,7 @@ struct Checker<'a> {
     with: Vec<&'a str>,
     /// The event the current rule handles.
     event: Option<&'a Name>,
+    in_fiber: bool,
     /// Visible locals. The type is `None` if finding it already failed.
     locals: Vec<(&'a str, Option<FieldType>)>,
     errors: Vec<Diagnostic>,
@@ -66,8 +68,13 @@ impl<'a> Checker<'a> {
         let mut rules = BTreeSet::new();
         for rule in &script.rules {
             let name = &rule.name;
-            if matches!(rule.trigger, Trigger::Frame) && !rules.insert(&name.text) {
-                self.error(name.pos, format!("duplicate rule '{}'", name.text));
+            let kind = match rule.trigger {
+                Trigger::Frame => "rule",
+                Trigger::Fiber => "fiber",
+                Trigger::Event(_) => "",
+            };
+            if !kind.is_empty() && !rules.insert(&name.text) {
+                self.error(name.pos, format!("duplicate {kind} '{}'", name.text));
             }
             self.rule(rule);
         }
@@ -106,8 +113,9 @@ impl<'a> Checker<'a> {
                 self.error(name.pos, message);
             }
         }
+        self.in_fiber = matches!(rule.trigger, Trigger::Fiber);
         self.event = match &rule.trigger {
-            Trigger::Frame => None,
+            Trigger::Frame | Trigger::Fiber => None,
             Trigger::Event(name) => {
                 self.known_event(name);
                 Some(name)
@@ -180,6 +188,25 @@ impl<'a> Checker<'a> {
             }
             StmtKind::Add(name) | StmtKind::Remove(name) => self.known_component(name),
             StmtKind::Despawn => {}
+            StmtKind::Wait(seconds) => {
+                self.fiber_only(stmt.pos, "wait");
+                self.expect(seconds, Some(FieldType::Float));
+            }
+            StmtKind::WaitUntil(condition) => {
+                self.fiber_only(stmt.pos, "wait");
+                self.expect(condition, Some(FieldType::Bool));
+            }
+            StmtKind::While { condition, body } => {
+                self.fiber_only(stmt.pos, "while");
+                self.expect(condition, Some(FieldType::Bool));
+                self.block(body);
+            }
+        }
+    }
+
+    fn fiber_only(&mut self, pos: Pos, word: &str) {
+        if !self.in_fiber {
+            self.error(pos, format!("'{word}' is only available in fibers"));
         }
     }
 
@@ -483,5 +510,55 @@ mod tests {
                 "2:30: unknown name 'b'"
             ]
         );
+    }
+
+    #[test]
+    fn fiber_statements_are_checked() {
+        for (body, want) in [
+            (
+                "rule r for P { wait 1.0 }",
+                "2:16: 'wait' is only available in fibers",
+            ),
+            (
+                "on hit for P { wait until true }",
+                "2:16: 'wait' is only available in fibers",
+            ),
+            (
+                "rule r for P { while true { } }",
+                "2:16: 'while' is only available in fibers",
+            ),
+            (
+                "fiber f for P { wait 1 }",
+                "2:22: expected Float, found Int; write 1.0",
+            ),
+            (
+                "fiber f for P { wait until P.n }",
+                "2:28: expected Bool, found Int",
+            ),
+            (
+                "fiber f for P { while P.n { } }",
+                "2:23: expected Bool, found Int",
+            ),
+            (
+                "fiber f for P { P.n = event.amount }",
+                "2:23: 'event' is only available in 'on' rules",
+            ),
+            (
+                "fiber f for P { while true { let a = 1 } P.n = a }",
+                "2:48: unknown name 'a'",
+            ),
+            (
+                "rule r for P { } fiber r for P { }",
+                "2:24: duplicate fiber 'r'",
+            ),
+            (
+                "fiber r for P { } rule r for P { }",
+                "2:24: duplicate rule 'r'",
+            ),
+        ] {
+            assert_eq!(errors(&format!("{DECLS}{body}")), [want], "{body}");
+        }
+        let valid = "fiber f for P without D { let a = 1.0 while P.n < 3 { wait a * 2.0 wait until has D } }";
+        assert_eq!(errors(&format!("{DECLS}{valid}")), [""; 0]);
     }
 }

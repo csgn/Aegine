@@ -81,6 +81,12 @@ pub(crate) enum StmtKind {
     Add(Name),
     Remove(Name),
     Despawn,
+    Wait(Expr),
+    WaitUntil(Expr),
+    While {
+        condition: Expr,
+        body: Vec<Stmt>,
+    },
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -92,6 +98,8 @@ pub(crate) struct Declaration {
 pub(crate) enum Trigger {
     Frame,
     Event(Name),
+    /// The body starts when an entity begins to match and may wait.
+    Fiber,
 }
 #[derive(Clone, PartialEq, Debug)]
 pub(crate) struct Rule {

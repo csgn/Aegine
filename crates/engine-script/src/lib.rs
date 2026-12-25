@@ -26,6 +26,11 @@ pub fn compile(src: &str, world: &mut World) -> Result<Program, Vec<Diagnostic>>
     if !errors.is_empty() {
         return Err(errors);
     }
+    let is_fiber = |r: &&ast::Rule| matches!(r.trigger, ast::Trigger::Fiber);
+    if let Some(fiber) = script.rules.iter().find(is_fiber) {
+        let message = "fibers are not supported yet";
+        return Err(vec![Diagnostic::new(fiber.name.pos, message)]);
+    }
     for component in script.components {
         world
             .registry

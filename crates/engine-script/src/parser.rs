@@ -8,7 +8,7 @@ use crate::lexer::{lex, Token, TokenKind};
 const MAX_DEPTH: usize = 64;
 
 /// Words that cannot name a component, event, rule or local.
-const RESERVED: [&str; 23] = [
+const RESERVED: [&str; 29] = [
     "component",
     "event",
     "rule",
@@ -32,6 +32,12 @@ const RESERVED: [&str; 23] = [
     "not",
     "true",
     "false",
+    "fiber",
+    "behavior",
+    "spawn",
+    "wait",
+    "until",
+    "while",
 ];
 
 /// Binary operators, from the loosest level to the tightest.
@@ -315,13 +321,16 @@ impl Parser {
             } else if self.eat("rule") {
                 let name = self.name()?;
                 script.rules.push(self.rule(name, Trigger::Frame)?);
+            } else if self.eat("fiber") {
+                let name = self.name()?;
+                script.rules.push(self.rule(name, Trigger::Fiber)?);
             } else if self.eat("on") {
                 let event = self.name()?;
                 let text = format!("on {}", event.text);
                 let rule = self.rule(Name { text, pos }, Trigger::Event(event))?;
                 script.rules.push(rule);
             } else {
-                return Err(self.unexpected("'component', 'event', 'rule' or 'on'"));
+                return Err(self.unexpected("'component', 'event', 'rule', 'on' or 'fiber'"));
             }
         }
         Ok(script)
@@ -394,9 +403,9 @@ impl Parser {
     /// is missing.
     fn at_item(&self) -> bool {
         let next = self.tokens.get(self.at + 1).map(|t| &t.kind);
-        self.is("component")
-            || self.is("rule")
-            || self.is("on")
+        ["component", "rule", "on", "fiber", "behavior"]
+            .iter()
+            .any(|word| self.is(word))
             || self.is("event") && next != Some(&TokenKind::Symbol("."))
     }
 
@@ -442,6 +451,16 @@ impl Parser {
             StmtKind::Remove(self.name()?)
         } else if self.eat("despawn") {
             StmtKind::Despawn
+        } else if self.eat("wait") {
+            if self.eat("until") {
+                StmtKind::WaitUntil(self.expr()?)
+            } else {
+                StmtKind::Wait(self.expr()?)
+            }
+        } else if self.eat("while") {
+            let condition = self.expr()?;
+            let body = self.block()?;
+            StmtKind::While { condition, body }
         } else if self.is("event") {
             return Err(Diagnostic::new(pos, "event fields are read-only"));
         } else {

@@ -10,6 +10,10 @@ pub(crate) enum Op {
     Jump(usize),
     /// Ends a block: keeps only the first n locals.
     KeepLocals(usize),
+    /// Stops for a number of seconds.
+    Wait(Expr),
+    /// Stops until the condition is true.
+    WaitUntil(Expr),
 }
 
 pub(crate) fn lower(body: &[Stmt]) -> Vec<Op> {
@@ -61,6 +65,14 @@ impl Lowering {
                 self.block(otherwise);
                 self.land(skip);
             }
+            StmtKind::While { condition, body } => {
+                let start = self.jump_if_not(condition);
+                self.block(body);
+                self.ops.push(Op::Jump(start));
+                self.land(start);
+            }
+            StmtKind::Wait(seconds) => self.ops.push(Op::Wait(seconds.clone())),
+            StmtKind::WaitUntil(condition) => self.ops.push(Op::WaitUntil(condition.clone())),
             _ => {
                 if matches!(stmt.kind, StmtKind::Let { .. }) {
                     self.locals += 1;
@@ -108,6 +120,8 @@ mod tests {
                 Op::JumpIfNot(_, to) => format!("unless -> {to}"),
                 Op::Jump(to) => format!("goto {to}"),
                 Op::KeepLocals(n) => format!("keep {n}"),
+                Op::Wait(_) => "wait".into(),
+                Op::WaitUntil(_) => "until".into(),
             })
             .collect()
     }
@@ -132,6 +146,14 @@ mod tests {
         assert_eq!(
             list("rule r for A { if true { despawn } add A }"),
             ["unless -> 2", "despawn", "add"]
+        );
+    }
+
+    #[test]
+    fn lowers_loops_and_waits() {
+        assert_eq!(
+            list("fiber f for A { while true { let a = 1.0 wait a } wait until true }"),
+            ["unless -> 5", "let", "wait", "keep 0", "goto 0", "until"]
         );
     }
 }
