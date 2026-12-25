@@ -133,7 +133,7 @@ To time the systems of your own game, call `Schedule::step_with` instead of `ste
 ## Documentation
 
 - [Architecture](docs/architecture.md): how the engine works, with diagrams and script examples
-- [Script language](crates/engine-script/LANGUAGE.md): everything a script can contain, with examples
+- [Script language](crates/engine-script/LANGUAGE.md): how to write scripts, with examples
 - [Connecting AI assistants](docs/mcp.md): setup, tools and limits of the MCP program
 - [Changelog](CHANGELOG.md)
 - [To do](TODO.md): planned work and known problems

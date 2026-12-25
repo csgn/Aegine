@@ -69,10 +69,10 @@ A condition can also compare values, or wait until no entity matches:
 ## Good to know
 
 - **Time stands still between calls.** Only `step` runs frames. The same calls therefore give the same result every time.
-- **Saved script files take effect with the next call.** If a file has errors, the previous version keeps running and `errors` tells why. A file that you empty takes effect after a second. `load_script` changes only the running version, not the file.
+- **Saved script files take effect with the next call.** If a file has errors, the previous version keeps running and `errors` tells why. A file that you empty takes effect after a second, because many editors empty a file before they write it. `load_script` changes only the running version, not the file.
 - **A failed call changes nothing in the world.** The next entity can get another id, though.
 - **Answers are limited to 256 KiB.** `query` returns 50 entities unless told otherwise, and at most 1,000. `describe` leaves out the fields if there are too many components. An entity that is too large by itself cannot be shown.
-- **`step` stops after about 5 seconds** and reports how many frames ran. It cannot interrupt a frame, so a very slow one takes longer.
+- **`step` stops after about 5 seconds of real time** and reports how many frames ran. It cannot interrupt a frame, so a very slow one takes longer.
 
 ## Security
 

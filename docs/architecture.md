@@ -103,7 +103,7 @@ The timing of a change depends on its kind:
 
 ## Scripts
 
-This chapter explains how scripts work. For everything a script can contain, see the [language guide](../crates/engine-script/LANGUAGE.md).
+This chapter explains how scripts work. For how to write them, see the [language guide](../crates/engine-script/LANGUAGE.md).
 
 A script declares components, events and rules. Types are inferred from default values, so `0` is an `Int` and `0.0` is a `Float`.
 
