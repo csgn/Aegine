@@ -126,6 +126,44 @@ fn homing_scenario() {
     assert_eq!(run(), run());
 }
 
+#[test]
+fn slowed_enemies_recover_and_leave_loot() {
+    let run = || {
+        let (mut w, mut s) = load(include_str!("loot.script"));
+        let e = spawn(&mut w, &["Position", "Speed", "Health", "Enemy"]);
+        let float = |w: &World, e, c, f| match w.get_field(e, id(w, c), f) {
+            Ok(Value::Float(v)) => v,
+            other => panic!("{other:?}"),
+        };
+        let mut dumps = Vec::new();
+        for frame in 1..=180 {
+            if frame == 31 || frame == 151 {
+                w.emit(Event {
+                    name: "hit".into(),
+                    args: vec![Value::Bool(frame == 31)],
+                    source: Some(e),
+                });
+            }
+            s.step(&mut w, DT);
+            match frame {
+                60 => assert_eq!(float(&w, e, "Speed", "value"), 2.0),
+                150 => assert_eq!(float(&w, e, "Speed", "value"), 4.0),
+                _ => {}
+            }
+            dumps.push(w.dump());
+        }
+        assert!(!w.is_alive(e));
+        let loot = w.query(&[id(&w, "Loot")], &[]);
+        // 151 frames, 60 of them at half speed.
+        let x = float(&w, loot[0], "Position", "x");
+        assert_eq!(loot.len(), 1);
+        assert!((x - 121.0 * 4.0 * DT).abs() < 1e-9, "{x}");
+        assert!(runtime_errors(&w).is_empty());
+        dumps
+    };
+    assert_eq!(run(), run());
+}
+
 /// A fixed-seed generator, so failures repeat.
 struct Lcg(u64);
 

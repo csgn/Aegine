@@ -38,6 +38,7 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario { name: "script/with", what: "10,000 entities that each read another one", setup: with },
     Scenario { name: "script/each", what: "200 × 200 entities compared", setup: each },
     Scenario { name: "script/spawn", what: "spawn and despawn 1,000 entities", setup: script_spawn },
+    Scenario { name: "script/end", what: "`on end` for 1,000 entities that despawn", setup: end },
     Scenario { name: "script/compile", what: "compile a script with 200 rules", setup: compiling },
     Scenario { name: "game", what: "2,000 moving enemies, 50 turrets, their bullets and hits", setup: game },
 ];
@@ -259,6 +260,19 @@ fn script_spawn() -> Work {
         "component Gun {} component Bullet { x = 0.0, power = 1 }
          rule fire for Gun { spawn { Bullet { x = 1.0 } } }
          rule expire for Bullet { despawn }",
+        1_000,
+        &["Gun"],
+    )
+}
+
+fn end() -> Work {
+    script(
+        "component Gun { ended = 0 } component Bullet { x = 0.0, owner = none }
+         event ended {}
+         rule fire for Gun { spawn { Bullet { x = 1.0, owner = self } } }
+         rule expire for Bullet { despawn }
+         on end for Bullet { emit ended to Bullet.owner }
+         on ended for Gun { Gun.ended += 1 }",
         1_000,
         &["Gun"],
     )

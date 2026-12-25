@@ -1,0 +1,29 @@
+component Position { x = 0.0 }
+component Speed { value = 4.0 }
+component Health { value = 2 }
+component Enemy {}
+component Loot {}
+event hit { slow = false }
+
+rule move for Position, Speed {
+    Position.x += Speed.value * dt
+}
+
+on hit for Health {
+    Health.value -= 1
+    if event.slow { add Slow }
+    if Health.value <= 0 { despawn }
+}
+
+behavior Slow { factor = 0.5 } for Speed {
+    fiber run {
+        Speed.value *= Slow.factor
+        wait 1.0
+        remove Slow
+    }
+    on end { Speed.value /= Slow.factor }
+}
+
+on end for Enemy, Position {
+    spawn { Loot, Position { x = Position.x } }
+}
