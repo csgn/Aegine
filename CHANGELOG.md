@@ -40,6 +40,7 @@ Notable changes to Aegine, newest first. The format follows [Keep a Changelog](h
 
 **Tools and documentation**
 
+- A sample game for the web browser in `examples/arena`, with rules that can be edited while it runs.
 - `aegine-mcp`, which lets Claude Code and other MCP clients inspect a world, change it, run frames and load scripts. The crate `engine-mcp` adds the same to your own program. See [Connecting AI assistants](docs/mcp.md).
 - `engine-bench`, which reports time, memory use and the slowest systems.
 - Tests, formatting, Clippy and the WebAssembly build are checked on GitHub after every push.

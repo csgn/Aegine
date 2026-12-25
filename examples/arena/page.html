@@ -1,0 +1,593 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- The page needs no network, so it cannot use any. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src data:">
+<link rel="icon" href="data:,">
+<title>Arena</title>
+<style>
+  :root {
+    --hall: #c4e4d4;
+    --court: #3a4aa6;
+    --ink: #191d4d;
+    --chalk: #f7fbf6;
+    --yellow: #ffd23f;
+    --coral: #ff6f5b;
+    --alarm: #b3261e;
+    --display: Bahnschrift, "DIN Alternate", "Avenir Next Condensed", "Roboto Condensed", "Arial Narrow", sans-serif;
+    --text: "Avenir Next", "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+    --code: ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    display: grid;
+    grid-template: 100% / minmax(0, 1fr) clamp(22rem, 34vw, 34rem);
+    background: var(--hall);
+    color: var(--ink);
+    font: 1rem/1.45 var(--text);
+  }
+  button {
+    font: inherit;
+    font-weight: 600;
+    color: var(--ink);
+    background: none;
+    border: 2px solid var(--ink);
+    border-radius: 4px;
+    padding: .35rem .8rem;
+    min-height: 2.5rem;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  button:hover { background: var(--ink); color: var(--chalk); }
+  :focus-visible { outline: 3px solid var(--coral); outline-offset: 2px; }
+
+  .game { display: flex; flex-direction: column; min-width: 0; padding: 1rem 1.25rem 1.25rem; }
+  .board { display: flex; align-items: center; gap: .5rem 2rem; margin-bottom: .75rem; }
+  .count { display: flex; align-items: center; gap: .5rem; }
+  .count output, .count .marks { font: 700 2.6rem/1 var(--display); font-variant-numeric: tabular-nums; }
+  .marks { display: flex; gap: .3rem; }
+  .marks i { width: 1.05rem; height: 1.05rem; border-radius: 50%; border: 3px solid var(--ink); }
+  .marks i.on { background: var(--yellow); }
+  .actions { display: flex; gap: .5rem; margin-left: auto; }
+  #show-rules { display: none; }
+
+  .stage { position: relative; flex: 1; min-height: 0; touch-action: none; user-select: none; -webkit-user-select: none; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .hint { display: none; }
+  .notice {
+    position: absolute; inset: 0; margin: auto;
+    width: min(24rem, 92%); height: fit-content;
+    background: var(--yellow); padding: 1.4rem 1.5rem 1.5rem;
+  }
+  .notice h1 { font: 700 2.4rem/1 var(--display); margin: 0 0 .5rem; }
+  .notice p { margin: 0 0 1rem; }
+  .notice button { background: var(--ink); color: var(--chalk); }
+  .notice button:hover { background: var(--court); border-color: var(--court); }
+
+  .rules { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--chalk); }
+  .rules header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 1rem 1rem .75rem; }
+  .rules h2 { font: 700 1.6rem/1 var(--display); margin: 0; }
+  .paper { flex: 1; min-height: 8rem; display: grid; grid-template-columns: auto minmax(0, 1fr); font: .8125rem/1.5 var(--code); }
+  #lines { margin: 0; padding: .5rem .6rem; overflow: hidden; text-align: right; color: #5b6190; font: inherit; }
+  #lines b { color: var(--chalk); background: var(--alarm); box-shadow: 0 0 0 2px var(--alarm); font-weight: inherit; }
+  textarea {
+    font: inherit; color: inherit; background: none; border: 0; border-radius: 0; resize: none;
+    padding: .5rem 1rem .5rem .4rem; white-space: pre; overflow: auto; tab-size: 4;
+  }
+  textarea:focus-visible { outline-offset: -3px; }
+  #state { margin: 0; padding: .75rem 1rem; border-top: 2px solid var(--ink); max-height: 30%; overflow: auto; overflow-wrap: anywhere; }
+  #state.bad { background: #ffe3dd; }
+  #state p { margin: 0 0 .4rem; }
+  #state p:last-child, #state ul { margin: 0; }
+  #state ul { list-style: none; padding: 0; font: .8125rem/1.5 var(--code); }
+  #state button { all: unset; cursor: pointer; text-decoration: underline; text-underline-offset: .2em; }
+  #state button:focus-visible { outline: 3px solid var(--coral); }
+
+  @media (max-width: 60rem) {
+    body { grid-template: 100% / 100%; }
+    .game { padding: .75rem; }
+    .board { flex-wrap: wrap; justify-content: space-between; gap: .5rem 1rem; }
+    .count output { font-size: 2rem; }
+    .actions { margin: 0; width: 100%; }
+    .actions button { flex: 1; }
+    #show-rules { display: block; }
+    .rules { display: none; }
+    .editing .rules { display: flex; height: 58%; position: fixed; inset: auto 0 0; border-top: 2px solid var(--ink); }
+    .editing .game { height: 42%; }
+    /* On touch screens the iPhone zooms into smaller text. */
+    .paper { font-size: 1rem; }
+  }
+  @media (max-width: 60rem) and (orientation: portrait) {
+    body:not(.editing) .hint { display: block; position: absolute; inset: auto 0 12%; text-align: center; margin: 0; pointer-events: none; }
+  }
+  @media (max-height: 30rem) and (max-width: 60rem) {
+    .actions { width: auto; }
+    .board { flex-wrap: nowrap; margin-bottom: .4rem; }
+  }
+</style>
+</head>
+<body>
+<main class="game">
+  <div class="board">
+    <div class="count">Health <span class="marks" id="health" role="img"></span></div>
+    <div class="count">Wave <output id="wave">1</output></div>
+    <div class="count">Gems <output id="score">0</output></div>
+    <div class="actions">
+      <button id="show-rules" aria-expanded="false">Edit rules</button>
+      <button id="pause">Pause</button>
+      <button id="restart">Restart</button>
+    </div>
+  </div>
+  <div class="stage" id="stage">
+    <canvas id="court" role="img" aria-label="The arena, seen from above"></canvas>
+    <p class="hint">Drag anywhere here to move</p>
+    <section class="notice" id="notice" aria-labelledby="notice-title">
+      <h1 id="notice-title">Keep moving</h1>
+      <p id="notice-text">Walk with WASD, the arrow keys, or by dragging. You shoot the nearest enemy by yourself. Collect the gems they leave.</p>
+      <button id="go">Start</button>
+    </section>
+  </div>
+</main>
+<aside class="rules" aria-label="Rules">
+  <header>
+    <h2>Rules of the game</h2>
+    <button id="reset">Reset rules</button>
+  </header>
+  <div class="paper">
+    <pre id="lines" aria-hidden="true"></pre>
+    <textarea id="rules" aria-label="The rules, as text you can edit" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off"></textarea>
+  </div>
+  <div id="state" role="status"></div>
+</aside>
+<script>
+"use strict";
+const ENGINE = "ENGINE_AS_BASE64";
+
+const $ = (id) => document.getElementById(id);
+const stage = $("stage"), court = $("court"), pen = court.getContext("2d");
+const editor = $("rules"), lines = $("lines"), state = $("state");
+const calm = matchMedia("(prefers-reduced-motion: reduce)");
+const upright = matchMedia("(max-width: 60rem) and (orientation: portrait)");
+
+// ---- The engine ----
+
+const FRAME = 1000 / 60;
+let engine, compiled;
+
+function write(text) {
+  const bytes = new TextEncoder().encode(text);
+  const at = engine.arena_text(bytes.length);
+  new Uint8Array(engine.memory.buffer, at, bytes.length).set(bytes);
+}
+
+function message() {
+  const bytes = new Uint8Array(engine.memory.buffer, engine.arena_message(), engine.arena_message_len());
+  return new TextDecoder().decode(bytes);
+}
+
+/** Loads rules. Returns their errors, or nothing if they are fine. */
+function load(text) {
+  write(text);
+  return engine.arena_load() ? "" : message();
+}
+
+function originalRules() {
+  engine.arena_original_rules();
+  return message();
+}
+
+async function boot() {
+  if (!compiled) {
+    const bytes = Uint8Array.from(atob(ENGINE), (c) => c.charCodeAt(0));
+    compiled = await WebAssembly.compile(bytes);
+  }
+  engine = (await WebAssembly.instantiate(compiled, {})).exports;
+  newGame();
+}
+
+function newGame() {
+  engine.arena_restart(crypto.getRandomValues(new Uint32Array(1))[0]);
+  engine.arena_step(0, 0);
+  hurt = 0;
+  health = engine.arena_health();
+  ended = false;
+}
+
+// ---- Time ----
+
+let running = false, ended = false, last = 0, due = 0, hurt = 0, health = 0, crashed = false;
+
+function tick(now) {
+  requestAnimationFrame(tick);
+  if (!engine || crashed) return;
+  try {
+    // After a pause or in a slow moment, the game does not hurry to catch up.
+    due = Math.min(due + now - last, 5 * FRAME);
+    last = now;
+    if (running) {
+      const start = performance.now();
+      while (due >= FRAME) {
+        due -= FRAME;
+        engine.arena_step(...direction());
+        if (performance.now() - start > 12) due = 0;
+      }
+      const now_health = engine.arena_health();
+      if (now_health < health) hurt = now;
+      health = now_health;
+    }
+    draw(now);
+    showCounts();
+    if (now - checked > 500) checkRunning(now);
+    if (running && engine.arena_over()) end();
+  } catch (error) {
+    recover(error);
+  }
+}
+
+/** The engine stopped, most likely because the rules used all memory. */
+async function recover(error) {
+  console.error(error);
+  crashed = true;
+  try {
+    await boot();
+    crashed = false;
+    pause(false);
+    tell("bad", "These rules stopped the engine, so the original ones are running. Your text is still here. Change it to try again.");
+    checked = Infinity;
+  } catch (again) {
+    tell("bad", "The engine does not start again. Copy your rules, then reload the page.");
+  }
+}
+
+function pause(on) {
+  running = !on;
+  due = 0;
+  $("pause").textContent = on ? "Resume" : "Pause";
+}
+
+function notice(title, text, button) {
+  $("notice-title").textContent = title;
+  $("notice-text").textContent = text;
+  $("go").textContent = button;
+  $("notice").hidden = false;
+  $("go").focus({ preventScroll: true });
+}
+
+function end() {
+  running = false;
+  ended = true;
+  const gems = engine.arena_score(), wave = engine.arena_wave();
+  notice("Wave " + wave, "You held out until wave " + wave + " and collected " + gems + (gems === 1 ? " gem." : " gems."), "Play again");
+}
+
+function play() {
+  if (ended) newGame();
+  $("notice").hidden = true;
+  pause(false);
+  if (document.activeElement !== editor) document.activeElement.blur();
+}
+
+$("go").onclick = play;
+$("pause").onclick = () => {
+  if (!$("notice").hidden) play();
+  else pause(running);
+};
+$("restart").onclick = () => {
+  newGame();
+  ended = false;
+  play();
+};
+
+// ---- Moving ----
+
+const KEYS = {
+  KeyW: [0, -1], ArrowUp: [0, -1], KeyS: [0, 1], ArrowDown: [0, 1],
+  KeyA: [-1, 0], ArrowLeft: [-1, 0], KeyD: [1, 0], ArrowRight: [1, 0],
+};
+const pressed = new Set();
+let drag = null;
+
+function direction() {
+  let x = 0, y = 0;
+  for (const key of pressed) {
+    x += KEYS[key][0];
+    y += KEYS[key][1];
+  }
+  if (drag) {
+    x += drag.x / 40;
+    y += drag.y / 40;
+  }
+  return [x, y];
+}
+
+function letGo() {
+  pressed.clear();
+  drag = null;
+}
+
+addEventListener("keydown", (e) => {
+  if (e.target === editor || e.ctrlKey || e.metaKey || e.altKey || !KEYS[e.code]) return;
+  pressed.add(e.code);
+  e.preventDefault();
+});
+addEventListener("keyup", (e) => pressed.delete(e.code));
+addEventListener("blur", letGo);
+document.addEventListener("visibilitychange", letGo);
+editor.addEventListener("focus", letGo);
+
+stage.addEventListener("pointerdown", (e) => {
+  if (e.target.closest(".notice") || drag) return;
+  if (document.activeElement === editor) editor.blur();
+  stage.setPointerCapture(e.pointerId);
+  drag = { id: e.pointerId, fromX: e.clientX, fromY: e.clientY, x: 0, y: 0 };
+});
+stage.addEventListener("pointermove", (e) => {
+  if (!drag || drag.id !== e.pointerId) return;
+  drag.x = e.clientX - drag.fromX;
+  drag.y = e.clientY - drag.fromY;
+});
+for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
+  stage.addEventListener(type, (e) => {
+    if (drag && drag.id === e.pointerId) drag = null;
+  });
+}
+
+// ---- Drawing ----
+
+const COLOR = { court: "#3a4aa6", ink: "#191d4d", chalk: "#f7fbf6", yellow: "#ffd23f", coral: "#ff6f5b", pink: "#ffb3d1", gem: "#8ff0c4", gray: "#9aa0c8" };
+/** Kinds from the bottom to the top. */
+const LAYERS = [5, 6, 3, 1, 2, 0, 4];
+/** More than this would take longer than a frame. */
+const MOST = 4000;
+
+function draw(now) {
+  const ratio = Math.min(devicePixelRatio || 1, 3);
+  const box = stage.getBoundingClientRect();
+  const width = Math.round(box.width * ratio), height = Math.round(box.height * ratio);
+  if (court.width !== width || court.height !== height) {
+    court.width = width;
+    court.height = height;
+  }
+  // The arena and a little of the hall around it. On a phone held upright it is
+  // at the top, so that the thumb has room below.
+  const scale = Math.min(width / 42.5, height / 26.5);
+  const middle = upright.matches ? Math.min(height / 2, scale * 13.25) : height / 2;
+  pen.setTransform(1, 0, 0, 1, 0, 0);
+  pen.clearRect(0, 0, width, height);
+  pen.setTransform(scale, 0, 0, scale, width / 2, middle);
+  drawCourt();
+
+  const at = engine.arena_draw();
+  const all = new Float32Array(engine.memory.buffer, at, engine.arena_draw_len());
+  const count = Math.min(all.length, MOST * 5);
+  let px = 0, py = 0;
+  for (let i = 0; i < count; i += 5) if (all[i] === 0) [px, py] = [all[i + 1], all[i + 2]];
+  for (const layer of LAYERS) {
+    if (layer === 6 && calm.matches) continue;
+    for (let i = 0; i < count; i += 5) {
+      if (all[i] === layer) drawBody(layer, all[i + 1], all[i + 2], Math.max(all[i + 3], 0), all[i + 4], px, py, now);
+    }
+  }
+}
+
+function drawCourt() {
+  pen.fillStyle = COLOR.court;
+  pen.fillRect(-20.6, -12.6, 41.2, 25.2);
+  pen.strokeStyle = COLOR.chalk;
+  pen.lineWidth = .14;
+  pen.globalAlpha = .75;
+  pen.strokeRect(-20, -12, 40, 24);
+  pen.beginPath();
+  pen.moveTo(0, -12);
+  pen.lineTo(0, 12);
+  for (const side of [-1, 1]) {
+    pen.moveTo(side * 13, -12);
+    pen.lineTo(side * 13, 12);
+    pen.moveTo(side * 13, 0);
+    pen.lineTo(side * 20, 0);
+  }
+  pen.moveTo(3.5, 0);
+  pen.arc(0, 0, 3.5, 0, 7);
+  pen.stroke();
+  pen.globalAlpha = 1;
+}
+
+function drawBody(kind, x, y, r, part, px, py, now) {
+  pen.beginPath();
+  pen.lineWidth = .12;
+  pen.strokeStyle = COLOR.ink;
+  if (kind === 0) {
+    const alive = part > 0, safe = now - hurt < 1000 && hurt > 0;
+    if (safe && !calm.matches && Math.floor(now / 90) % 2) pen.globalAlpha = .35;
+    pen.fillStyle = alive ? COLOR.yellow : COLOR.gray;
+    pen.arc(x, y, r, 0, 7);
+    pen.fill();
+    pen.stroke();
+    if (safe) {
+      pen.beginPath();
+      pen.strokeStyle = COLOR.chalk;
+      pen.arc(x, y, r + .35, 0, 7);
+      pen.stroke();
+    }
+    pen.globalAlpha = 1;
+  } else if (kind === 1) {
+    pen.fillStyle = COLOR.coral;
+    pen.arc(x, y, r, 0, 7);
+    pen.fill();
+    pen.stroke();
+  } else if (kind === 2) {
+    // A triangle that points to the player.
+    const to = Math.atan2(py - y, px - x);
+    for (const turn of [0, 2.4, -2.4]) pen.lineTo(x + Math.cos(to + turn) * r * 1.4, y + Math.sin(to + turn) * r * 1.4);
+    pen.closePath();
+    pen.fillStyle = COLOR.pink;
+    pen.fill();
+    pen.stroke();
+  } else if (kind === 3) {
+    // A box that empties as it loses health.
+    const left = Math.min(Math.max(part, 0), 1);
+    pen.fillStyle = COLOR.ink;
+    pen.fillRect(x - r, y - r, 2 * r, 2 * r);
+    pen.fillStyle = COLOR.coral;
+    pen.fillRect(x - r, y + r - 2 * r * left, 2 * r, 2 * r * left);
+    pen.strokeRect(x - r, y - r, 2 * r, 2 * r);
+  } else if (kind === 5) {
+    pen.moveTo(x, y - r * 1.5);
+    pen.lineTo(x + r * 1.1, y);
+    pen.lineTo(x, y + r * 1.5);
+    pen.lineTo(x - r * 1.1, y);
+    pen.closePath();
+    pen.fillStyle = COLOR.gem;
+    pen.fill();
+  } else {
+    pen.fillStyle = kind === 4 ? COLOR.chalk : COLOR.coral;
+    pen.arc(x, y, r, 0, 7);
+    pen.fill();
+  }
+}
+
+let shown = "";
+function showCounts() {
+  const now = [engine.arena_wave(), engine.arena_score(), Math.min(Math.max(engine.arena_health(), 0), 99)];
+  if (String(now) === shown) return;
+  shown = String(now);
+  [$("wave").value, $("score").value] = now;
+  const marks = $("health");
+  const count = Math.min(Math.max(now[2], 5), 12);
+  marks.replaceChildren(...Array.from({ length: count }, (_, i) => {
+    const mark = document.createElement("i");
+    mark.className = i < now[2] ? "on" : "";
+    return mark;
+  }));
+  marks.setAttribute("aria-label", now[2] + " left");
+}
+
+// ---- The rules ----
+
+let timer = 0, checked = -Infinity, told = "", mine = null;
+
+/** Shows how the rules are doing. Errors look like "12:5: what is wrong". */
+function tell(kind, text, errors = "") {
+  if (told === kind + text + errors) return;
+  told = kind + text + errors;
+  state.className = kind;
+  const intro = document.createElement("p");
+  intro.textContent = text;
+  const list = document.createElement("ul");
+  const wrong = new Set();
+  for (const error of errors.split("\n").filter(Boolean).slice(0, 20)) {
+    const [, line, column, rest] = /^(\d+):(\d+): ([^]*)$/.exec(error) || [];
+    const item = document.createElement("li");
+    if (line) {
+      wrong.add(+line);
+      const jump = document.createElement("button");
+      jump.textContent = "Line " + line;
+      jump.onclick = () => goTo(+line, +column);
+      item.append(jump, " " + rest.slice(0, 300));
+    } else {
+      item.textContent = error.slice(0, 300);
+    }
+    list.append(item);
+  }
+  state.replaceChildren(intro, ...(list.childElementCount ? [list] : []));
+  numberLines(wrong);
+}
+
+let numbered = "";
+function numberLines(wrong) {
+  const count = editor.value.split("\n").length;
+  if (numbered === count + ":" + [...wrong]) return;
+  numbered = count + ":" + [...wrong];
+  const parts = [];
+  for (let i = 1; i <= count; i++) {
+    if (wrong.has(i)) {
+      const mark = document.createElement("b");
+      mark.textContent = i;
+      parts.push(mark, "\n");
+    } else {
+      parts.push(i + "\n");
+    }
+  }
+  // Room for the scroll bar of the text.
+  lines.replaceChildren(...parts, "\n\n");
+  lines.scrollTop = editor.scrollTop;
+}
+
+function goTo(line, column) {
+  const before = editor.value.split("\n").slice(0, line - 1).join("\n").length + (line > 1 ? 1 : 0);
+  const at = Math.min(before + column - 1, editor.value.length);
+  editor.focus();
+  editor.setSelectionRange(at, at);
+  const height = parseFloat(getComputedStyle(editor).lineHeight);
+  editor.scrollTop = (line - 4) * height;
+}
+
+function apply() {
+  if (!engine || crashed) return;
+  try {
+    const errors = load(editor.value);
+    if (errors) {
+      checked = Infinity;
+      tell("bad", "Not used yet. The game goes on with the rules from before.", errors);
+    } else {
+      checked = -Infinity;
+    }
+  } catch (error) {
+    recover(error);
+  }
+}
+
+/** Looks for errors in rules that are running. */
+function checkRunning(now) {
+  checked = now;
+  engine.arena_errors();
+  const errors = message();
+  if (errors) tell("bad", "These rules run, but some stopped:", errors);
+  else tell("", "These rules are running. Change a number, and the game changes at once.");
+}
+
+editor.addEventListener("input", () => {
+  mine = null;
+  $("reset").textContent = "Reset rules";
+  clearTimeout(timer);
+  timer = setTimeout(apply, 400);
+  numberLines(new Set());
+  told = "";
+});
+editor.addEventListener("scroll", () => { lines.scrollTop = editor.scrollTop; });
+
+$("reset").onclick = () => {
+  const text = mine === null ? originalRules() : mine;
+  mine = mine === null ? editor.value : null;
+  $("reset").textContent = mine === null ? "Reset rules" : "Bring back my rules";
+  editor.value = text;
+  clearTimeout(timer);
+  told = "";
+  apply();
+};
+
+$("show-rules").onclick = () => {
+  const on = document.body.classList.toggle("editing");
+  $("show-rules").textContent = on ? "Close rules" : "Edit rules";
+  $("show-rules").setAttribute("aria-expanded", on);
+};
+
+// ---- The start ----
+
+boot().then(() => {
+  editor.value = originalRules();
+  editor.setSelectionRange(0, 0);
+  $("go").focus({ preventScroll: true });
+  requestAnimationFrame((now) => { last = now; tick(now); });
+}, (error) => {
+  console.error(error);
+  notice("The game cannot start", "This browser does not run WebAssembly. A current version of Chrome, Edge, Firefox or Safari does.", "Start");
+  $("go").hidden = true;
+});
+</script>
+</body>
+</html>

@@ -423,6 +423,8 @@ Run a schedule only with the world its scripts were compiled for.
 | `engine-script/src/live.rs`, `file.rs` | Reloading scripts |
 | `engine-mcp/src/protocol.rs`, `tools.rs` | MCP messages, and what clients can do |
 | `engine-mcp/src/main.rs` | The `aegine-mcp` program |
+| `examples/arena/arena.script` | The rules of the sample game |
+| `examples/arena/src/web.rs`, `page.html` | The engine in a web page |
 
 All paths are under `crates/`. Tests in each crate's `tests/` folder double as usage examples; `engine-script/tests/game.rs` runs complete scenarios.
 

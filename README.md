@@ -75,6 +75,17 @@ fn main() {
 
 For large worlds, `world.write_json(&mut out)` writes the same JSON much faster and with little memory.
 
+## Sample game
+
+In [Arena](examples/arena), you survive waves of enemies in a web browser. All its rules are in one script, which you can edit next to the running game. Build it with:
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo run -p arena --bin page
+```
+
+Then open `target/arena/index.html`. The file has everything in it and works without a server or a network.
+
 ## Edit scripts while the game runs
 
 Load a script with `ScriptFile` instead of `compile`, and every saved edit takes effect without a restart:
@@ -111,6 +122,7 @@ See [Connecting AI assistants](docs/mcp.md).
 | [`engine-mcp`](crates/engine-mcp) | Access to a world for AI assistants, over MCP |
 | [`engine-derive`](crates/engine-derive) | `#[derive(Reflect)]` for components written in Rust |
 | [`engine-bench`](crates/engine-bench) | Benchmarks |
+| [`arena`](examples/arena) | The sample game |
 
 ## Benchmarks
 

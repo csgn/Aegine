@@ -2,7 +2,7 @@
 //
 // The page defines these components and draws everything with Position and Body:
 //   Position { x, y }           0, 0 is the middle. The arena is 40 wide, 24 high
-//   Body { kind, radius }       0 player, 1 to 3 enemies, 4 bullet, 5 gem
+//   Body { kind, radius }       0 player, 1 to 3 enemies, 4 bullet, 5 gem, 6 spark
 //   Health { value, max }
 //   Player { move_x, move_y }   the direction from the keyboard
 //   Game { seed, score, wave, over }
@@ -150,6 +150,19 @@ on hit for Enemy, Health {
 // Whatever removed the enemy, it leaves one gem.
 on end for Enemy, Position {
     spawn { Gem, Position { x = Position.x, y = Position.y }, Body { kind = 5, radius = 0.25 } }
+    spawn { Spark, Position { x = Position.x, y = Position.y }, Velocity { x = 5.0, y = 3.0 } }
+    spawn { Spark, Position { x = Position.x, y = Position.y }, Velocity { x = -4.0, y = 4.0 } }
+    spawn { Spark, Position { x = Position.x, y = Position.y }, Velocity { x = 3.0, y = -5.0 } }
+    spawn { Spark, Position { x = Position.x, y = Position.y }, Velocity { x = -5.0, y = -2.0 } }
+}
+
+// Sparks are only for show: they shrink until they are gone.
+behavior Spark { size = 0.25 } {
+    fiber show { add Body { kind = 6, radius = Spark.size } }
+    rule shrink for Body {
+        Body.radius -= 0.6 * dt
+        if Body.radius <= 0.0 { despawn }
+    }
 }
 
 // ---- Gems ----

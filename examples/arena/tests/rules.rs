@@ -185,7 +185,7 @@ fn every_kind_appears_and_a_hit_costs_one_health() {
         health = arena.health();
         kinds.extend(seen(&arena, 0..=9).iter().map(|b| b[0] as i64));
     }
-    assert_eq!(kinds.into_iter().collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5]);
+    assert_eq!(kinds.into_iter().collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5, 6]);
 }
 
 #[test]
