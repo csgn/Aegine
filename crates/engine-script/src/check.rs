@@ -23,6 +23,8 @@ pub(crate) fn check(script: &Script, registry: &Registry) -> Vec<Diagnostic> {
     checker.script(script);
     let mut errors = checker.errors;
     errors.sort_by_key(|e| (e.pos.line, e.pos.column));
+    // Every rule of a behavior repeats the errors in the behavior's filter.
+    errors.dedup();
     errors
 }
 
@@ -527,6 +529,12 @@ mod tests {
             let src = format!("{DECLS}rule r for P {{ {body} }}");
             assert_eq!(errors(&src), [want], "{body}");
         }
+    }
+
+    #[test]
+    fn shared_behavior_filter_is_reported_once() {
+        let src = "behavior B { } for Nope { rule a { } rule b { } }";
+        assert_eq!(errors(src), ["1:20: unknown component 'Nope'"]);
     }
 
     #[test]
