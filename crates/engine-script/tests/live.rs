@@ -277,10 +277,10 @@ fn an_edit_that_waits_does_not_block_a_change_across_scripts() {
 #[test]
 fn a_broken_edit_does_not_block_what_only_fails_because_of_it() {
     let mut g = Game::new(&[("a", ""), ("b", "component X {}"), ("c", "rule c for X {}")]);
-    // The error is in the rule, but the component is also in the way of `b`.
     assert!(!g.load("a", "component X {} rule a for Y {}").is_empty());
-    assert!(!g.load("b", "").is_empty());
-    assert_eq!(g.load("c", "component X {} rule c2 for X {}"), [""; 0]);
+    // `X` moves from `b` to `c`, but the broken `a` declares it too.
+    assert!(!g.load("c", "component X {} rule c2 for X {}").is_empty());
+    assert_eq!(g.load("b", ""), [""; 0]);
     assert_eq!(g.names(), ["c2"]);
 }
 
