@@ -4,6 +4,7 @@ use engine_core::{FieldType, Registry, Schema, Value};
 
 use crate::ast::*;
 use crate::diagnostic::{Diagnostic, Pos};
+use crate::near::MAX_DIMENSIONS;
 
 type Fields = BTreeMap<String, FieldType>;
 
@@ -286,12 +287,62 @@ impl<'a> Checker<'a> {
                 name,
                 with,
                 without,
+                near,
                 body,
             } => {
                 self.filter(with, without);
+                if let Some(near) = near {
+                    self.near(near, name, with);
+                }
                 self.bound_block(name, with, body);
             }
+            StmtKind::Nearest {
+                name,
+                with,
+                without,
+                near,
+                then,
+                otherwise,
+            } => {
+                self.filter(with, without);
+                self.near(near, name, with);
+                self.bound_block(name, with, then);
+                self.block(otherwise);
+            }
         }
+    }
+
+    /// Checks how the distance to `name`, which has the components `with`, is
+    /// measured.
+    fn near(&mut self, near: &Near, name: &Name, with: &[Name]) {
+        if let Some((component, _)) = near.fields.get(MAX_DIMENSIONS) {
+            let message = format!("expected at most {MAX_DIMENSIONS} fields after 'by'");
+            self.error(component.pos, message);
+        }
+        for (component, field) in &near.fields {
+            let ty = self.component_field(component, field);
+            let known = self.with.contains(&component.text.as_str());
+            if known && !self.is_listed(component, name, with) {
+                continue;
+            }
+            if let Some(ty) = ty.filter(|ty| *ty != FieldType::Float) {
+                self.error(field.pos, format!("expected Float, found {ty:?}"));
+            }
+        }
+        if let Some(radius) = &near.radius {
+            self.expect(radius, Some(FieldType::Float));
+        }
+    }
+
+    /// Whether the entity bound to `name` is certain to have the component.
+    fn is_listed(&mut self, component: &Name, name: &Name, with: &[Name]) -> bool {
+        let listed = with.iter().any(|n| n.text == component.text);
+        if !listed {
+            let (component, pos) = (&component.text, component.pos);
+            let message = format!("'{component}' is not in the 'for' list of '{}'", name.text);
+            self.error(pos, message);
+        }
+        listed
     }
 
     fn init(&mut self, init: &Init) {
@@ -325,7 +376,7 @@ impl<'a> Checker<'a> {
     fn may_wait(&mut self, pos: Pos) {
         self.fiber_only(pos, "wait");
         if self.in_fiber && self.locals.iter().any(|l| l.bound.is_some()) {
-            let message = "'wait' is not available inside 'with' or 'each'";
+            let message = "'wait' is not available inside 'with', 'each' or 'nearest'";
             self.error(pos, message.into());
         }
     }
@@ -361,12 +412,13 @@ impl<'a> Checker<'a> {
             return None;
         };
         let Some(with) = local.bound else {
-            self.error(on.pos, format!("'{name}' is not bound by 'with' or 'each'"));
+            self.error(
+                on.pos,
+                format!("'{name}' is not bound by 'with', 'each' or 'nearest'"),
+            );
             return None;
         };
-        if !with.iter().any(|n| n.text == component.text) {
-            let message = format!("'{}' is not in the 'for' list of '{name}'", component.text);
-            self.error(component.pos, message);
+        if !self.is_listed(component, on, with) {
             return None;
         }
         self.field_type(component, field)
@@ -808,7 +860,7 @@ mod tests {
             ),
             (
                 "rule r for P { let t = P.t t.P.x = 1.0 }",
-                "2:28: 't' is not bound by 'with' or 'each'",
+                "2:28: 't' is not bound by 'with', 'each' or 'nearest'",
             ),
             (
                 "rule r for P { with P.t as t for P { } else { t.P.x = 1.0 } }",
@@ -820,7 +872,7 @@ mod tests {
             ),
             (
                 "fiber f for P { with P.t as t for P { wait 1.0 } }",
-                "2:39: 'wait' is not available inside 'with' or 'each'",
+                "2:39: 'wait' is not available inside 'with', 'each' or 'nearest'",
             ),
         ] {
             assert_eq!(errors(&format!("{REFS}{body}")), [want], "{body}");
@@ -846,12 +898,71 @@ mod tests {
             ),
             (
                 "fiber f for P { each e for D { wait until true } }",
-                "2:32: 'wait' is not available inside 'with' or 'each'",
+                "2:32: 'wait' is not available inside 'with', 'each' or 'nearest'",
             ),
         ] {
             assert_eq!(errors(&format!("{REFS}{body}")), [want], "{body}");
         }
         let valid = "rule r for P { each e for P without D { each f for P { if e != f { e.P.x = f.P.x } } } }";
         assert_eq!(errors(&format!("{REFS}{valid}")), [""; 0]);
+    }
+
+    #[test]
+    fn searches_by_distance_are_checked() {
+        const DECLS: &str = "component P { x = 0.0, y = 0.0, n = 0 } component D { x = 0.0 }\n";
+        for (body, want) in [
+            (
+                "each e for P by P.x, P.y, P.x, P.y within 1.0 { }",
+                "2:47: expected at most 3 fields after 'by'",
+            ),
+            (
+                "each e for P by P.n within 1.0 { }",
+                "2:34: expected Float, found Int",
+            ),
+            (
+                "each e for D by P.x within 1.0 { }",
+                "2:32: 'P' is not in the 'for' list of 'e'",
+            ),
+            (
+                "each e for D by D.x within 1.0 { }",
+                "2:32: 'D' is not in this rule's 'for' list",
+            ),
+            (
+                "each e for P by P.z within 1.0 { }",
+                "2:34: component 'P' has no field 'z'",
+            ),
+            (
+                "each e for P by P.x within 5 { }",
+                "2:43: expected Float, found Int; write 5.0",
+            ),
+            (
+                "nearest e for P by P.x within e.P.x { }",
+                "2:46: unknown name 'e'",
+            ),
+            (
+                "nearest e for Nope by P.x { }",
+                "2:30: unknown component 'Nope'",
+            ),
+            (
+                "nearest e for P by P.x { } else { P.x = e.P.x }",
+                "2:56: unknown name 'e'",
+            ),
+        ] {
+            let found = errors(&format!("{DECLS}rule r for P {{ {body} }}"));
+            assert_eq!(found[0], want, "{body}");
+            assert!(found.len() == 1 || body.contains("Nope"), "{found:?}");
+        }
+        let waiting = "fiber f for P { nearest e for P by P.x { wait 1.0 } else { wait 1.0 } }";
+        let want = "2:42: 'wait' is not available inside 'with', 'each' or 'nearest'";
+        assert_eq!(errors(&format!("{DECLS}{waiting}")), [want]);
+        let valid = "component Q { within = 1, by = 2, nearest = 3 }
+            event hit { by = none }
+            on hit for P, D, Q {
+                let range = 2.0
+                each e for P, D by P.x, P.y, D.x within range + P.y { e.P.x = 1.0 }
+                nearest e for P without Q by P.y within range { P.x = e.P.x } else { Q.by = 1 }
+                nearest e for D by D.x { if event.by == e { Q.within = Q.nearest } }
+            }";
+        assert_eq!(errors(&format!("{DECLS}{valid}")), [""; 0]);
     }
 }

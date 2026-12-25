@@ -9,9 +9,10 @@ use engine_core::{
 };
 
 use crate::ast::{BinaryOp, Name, Rule, Trigger, UnaryOp};
-use crate::code::{lower, Action, Expr, ExprKind, Field, Filter, Init, Names, Op, Receiver};
+use crate::code::{lower, Action, Expr, ExprKind, Field, Filter, Init, Names, Near, Op, Receiver};
 use crate::diagnostic::Pos;
 use crate::fiber::Progress;
+use crate::near::{Points, Position};
 
 /// Scripts cannot emit while this many events await the next frame. It keeps
 /// handlers that emit their own event from exhausting memory.
@@ -116,6 +117,9 @@ pub(crate) struct Usage {
     /// What each `EachStart` op matches, by its index. It stays the same while
     /// the rule runs, because changes to components are queued.
     matches: BTreeMap<usize, Rc<[Entity]>>,
+    /// Where the matches of each op that searches by distance were when it first
+    /// ran, by its index.
+    points: BTreeMap<usize, Rc<Points>>,
 }
 
 /// A rule as the schedule runs it.
@@ -417,7 +421,32 @@ impl Body<'_> {
                     Some(e) if matches(self.world, e, filter) => self.bind(e),
                     _ => self.frame.at = *otherwise,
                 },
-                Op::EachStart(filter, _) => {
+                Op::EachStart(filter, Some(near), pos) => {
+                    let before = self.usage.steps;
+                    let (points, center, radius) = self.search(at, filter, near)?;
+                    let entities = points.within(center, radius, &mut self.usage.steps);
+                    limit += self.usage.steps - before;
+                    self.check_body(body_limit, *pos)?;
+                    self.frame.loops.push((entities.into(), 0));
+                }
+                Op::Nearest {
+                    filter,
+                    near,
+                    otherwise,
+                    pos,
+                } => {
+                    let before = self.usage.steps;
+                    let (points, center, radius) = self.search(at, filter, near)?;
+                    let steps = &mut self.usage.steps;
+                    let found = points.nearest(center, radius, self.entity, steps);
+                    limit += self.usage.steps - before;
+                    self.check_body(body_limit, *pos)?;
+                    match found {
+                        Some(e) => self.bind(e),
+                        None => self.frame.at = *otherwise,
+                    }
+                }
+                Op::EachStart(filter, None, _) => {
                     let entities = match self.usage.matches.get(&at) {
                         Some(entities) => Rc::clone(entities),
                         None => {
@@ -435,11 +464,8 @@ impl Body<'_> {
                         *done += 1;
                         self.bind(e);
                         // The loop ends by itself, so `MAX_STEPS` does not apply
-                        // to it. What other entities have used up does not count:
-                        // failing would end a fiber that did nothing wrong.
-                        if self.usage.steps >= body_limit {
-                            return Err((pos, RuntimeErrorKind::TooManyFrameSteps));
-                        }
+                        // to it. Nor does it to searches.
+                        self.check_body(body_limit, pos)?;
                         limit = self.usage.steps + MAX_STEPS;
                     } else {
                         self.frame.loops.pop();
@@ -458,6 +484,57 @@ impl Body<'_> {
             }
         }
         Ok(Outcome::Finished)
+    }
+
+    /// Fails if this body alone has used up the steps of a frame. What other
+    /// entities have used up does not count: failing would end a fiber that did
+    /// nothing wrong.
+    fn check_body(&self, limit: usize, pos: Pos) -> Result<(), Failure> {
+        if self.usage.steps >= limit {
+            return Err((pos, RuntimeErrorKind::TooManyFrameSteps));
+        }
+        Ok(())
+    }
+
+    /// Returns what the op at index `at` searches, from where, and how far.
+    fn search(
+        &mut self,
+        at: usize,
+        filter: &Filter,
+        near: &Near,
+    ) -> Result<(Rc<Points>, Position, f64), Failure> {
+        let float = |value, pos| match value {
+            Value::Float(v) => Ok(v),
+            _ => Err((pos, TYPE_MISMATCH)),
+        };
+        let mut center = Position::default();
+        for (x, field) in center.iter_mut().zip(&near.center) {
+            *x = float(self.field(field)?, field.pos)?;
+        }
+        let radius = match &near.radius {
+            Some(e) => float(self.eval(e)?, e.pos)?,
+            None => f64::INFINITY,
+        };
+        if let Some(points) = self.usage.points.get(&at) {
+            return Ok((Rc::clone(points), center, radius));
+        }
+        let position = |e: Entity| {
+            let mut position = Position::default();
+            for (x, field) in position.iter_mut().zip(&near.center) {
+                let value = self.world.get_field_at(e, field.component, field.index);
+                let Ok(Value::Float(v)) = value else {
+                    return None;
+                };
+                *x = v;
+            }
+            Some((position, e))
+        };
+        let entities = self.world.query(&filter.with, &filter.without);
+        self.usage.steps += entities.len();
+        let positions = entities.into_iter().filter_map(position).collect();
+        let points = Rc::new(Points::new(positions, near.center.len()));
+        self.usage.points.insert(at, Rc::clone(&points));
+        Ok((points, center, radius))
     }
 
     fn bind(&mut self, e: Entity) {

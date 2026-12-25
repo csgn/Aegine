@@ -8,7 +8,7 @@ use crate::lexer::{lex, Token, TokenKind};
 const MAX_DEPTH: usize = 64;
 
 /// Words that cannot name a component, event, rule or local.
-const RESERVED: [&str; 36] = [
+const RESERVED: [&str; 39] = [
     "component",
     "event",
     "rule",
@@ -45,6 +45,9 @@ const RESERVED: [&str; 36] = [
     "each",
     "to",
     "end",
+    "nearest",
+    "by",
+    "within",
 ];
 
 /// Binary operators, from the loosest level to the tightest.
@@ -534,6 +537,8 @@ impl Parser {
             self.with()?
         } else if self.eat("each") {
             self.each()?
+        } else if self.eat("nearest") {
+            self.nearest()?
         } else if self.is("event") {
             return Err(Diagnostic::new(pos, "event fields are read-only"));
         } else {
@@ -553,23 +558,71 @@ impl Parser {
             with: self.names()?,
             without: self.without()?,
             then: self.block()?,
-            otherwise: if self.eat("else") {
-                self.block()?
-            } else {
-                Vec::new()
-            },
+            otherwise: self.optional_else()?,
         })
     }
 
     fn each(&mut self) -> Result<StmtKind, Diagnostic> {
         let name = self.name()?;
         self.expect("for")?;
+        let (with, without) = (self.names()?, self.without()?);
+        let near = if self.is("by") {
+            let fields = self.coordinates()?;
+            self.expect("within")?;
+            let radius = Some(self.expr()?);
+            Some(Near { fields, radius })
+        } else {
+            None
+        };
         Ok(StmtKind::Each {
             name,
-            with: self.names()?,
-            without: self.without()?,
+            with,
+            without,
+            near,
             body: self.block()?,
         })
+    }
+
+    fn nearest(&mut self) -> Result<StmtKind, Diagnostic> {
+        let name = self.name()?;
+        self.expect("for")?;
+        let (with, without) = (self.names()?, self.without()?);
+        let fields = self.coordinates()?;
+        let radius = if self.eat("within") {
+            Some(self.expr()?)
+        } else {
+            None
+        };
+        Ok(StmtKind::Nearest {
+            name,
+            with,
+            without,
+            near: Near { fields, radius },
+            then: self.block()?,
+            otherwise: self.optional_else()?,
+        })
+    }
+
+    /// `by Component.field, ...`
+    fn coordinates(&mut self) -> Result<Vec<(Name, Name)>, Diagnostic> {
+        self.expect("by")?;
+        let mut fields = Vec::new();
+        loop {
+            let component = self.name()?;
+            self.expect(".")?;
+            fields.push((component, self.field_name()?));
+            if !self.eat(",") {
+                return Ok(fields);
+            }
+        }
+    }
+
+    fn optional_else(&mut self) -> Result<Vec<Stmt>, Diagnostic> {
+        if self.eat("else") {
+            self.block()
+        } else {
+            Ok(Vec::new())
+        }
     }
 
     fn init(&mut self) -> Result<Init, Diagnostic> {
@@ -821,5 +874,27 @@ mod tests {
                 ("B.c", "B,X".into(), "".into()),
             ]
         );
+    }
+
+    #[test]
+    fn searches_by_distance_need_their_parts() {
+        for (body, want) in [
+            (
+                "each e for A by A.x { }",
+                "1:36: expected 'within', found '{'",
+            ),
+            ("nearest e for A { }", "1:32: expected 'by', found '{'"),
+            (
+                "each e for A within 1.0 { }",
+                "1:29: expected '{', found 'within'",
+            ),
+            ("nearest e for A by A { }", "1:37: expected '.', found '{'"),
+        ] {
+            let e = parse(&format!("rule r for A {{ {body} }}")).unwrap_err();
+            assert_eq!(e.to_string(), want);
+        }
+        for word in ["nearest", "by", "within"] {
+            assert!(parse(&format!("component {word} {{}}")).is_err());
+        }
     }
 }

@@ -111,13 +111,32 @@ pub(crate) enum StmtKind {
         then: Vec<Stmt>,
         otherwise: Vec<Stmt>,
     },
+    /// Runs `then` with `name` bound to the nearest match.
+    Nearest {
+        name: Name,
+        with: Vec<Name>,
+        without: Vec<Name>,
+        near: Near,
+        then: Vec<Stmt>,
+        otherwise: Vec<Stmt>,
+    },
     /// Runs `body` with `name` bound to each match in turn.
     Each {
         name: Name,
         with: Vec<Name>,
         without: Vec<Name>,
+        /// Limits the matches to those within the radius.
+        near: Option<Near>,
         body: Vec<Stmt>,
     },
+}
+
+/// How to measure the distance from the entity the body runs for to another.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct Near {
+    /// The coordinates: components and their fields, which both entities have.
+    pub(crate) fields: Vec<(Name, Name)>,
+    pub(crate) radius: Option<Expr>,
 }
 
 /// A component to add and the fields that differ from its defaults.

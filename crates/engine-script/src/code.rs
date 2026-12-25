@@ -51,6 +51,13 @@ pub(crate) struct Filter {
     pub(crate) without: Vec<ComponentId>,
 }
 
+/// How to measure a distance from the entity the body runs for.
+pub(crate) struct Near {
+    /// Its coordinates. The same fields of the others are theirs.
+    pub(crate) center: Vec<Field>,
+    pub(crate) radius: Option<Expr>,
+}
+
 /// A component to add and the fields that differ from its defaults.
 pub(crate) struct Init {
     pub(crate) component: ComponentId,
@@ -103,8 +110,16 @@ pub(crate) enum Op {
         filter: Filter,
         otherwise: usize,
     },
-    /// Starts a loop over the entities that match.
-    EachStart(Filter, Pos),
+    /// Starts a loop over the entities that match, or only those near enough.
+    EachStart(Filter, Option<Near>, Pos),
+    /// Starts a `nearest` block: adds the entity found as a local, or else
+    /// continues at `otherwise`.
+    Nearest {
+        filter: Filter,
+        near: Near,
+        otherwise: usize,
+        pos: Pos,
+    },
     /// Adds the loop's next entity as a local, or ends the loop and continues
     /// at `end`.
     EachNext {
@@ -134,13 +149,22 @@ impl Init {
     }
 }
 
+impl Near {
+    fn cost(&self) -> usize {
+        self.center.len() + self.radius.as_ref().map_or(0, Expr::cost)
+    }
+}
+
 impl Op {
     /// Where the op comes from, if it stands for something in the source.
     pub(crate) fn pos(&self) -> Option<Pos> {
         match self {
             Op::JumpIfNot(e, _) | Op::Wait(e) | Op::WaitUntil(e) => Some(e.pos),
             Op::Bind { target, .. } => Some(target.pos),
-            Op::Do(_, pos) | Op::EachStart(_, pos) | Op::EachNext { pos, .. } => Some(*pos),
+            Op::Do(_, pos)
+            | Op::EachStart(_, _, pos)
+            | Op::EachNext { pos, .. }
+            | Op::Nearest { pos, .. } => Some(*pos),
             Op::Jump(_) | Op::KeepLocals(_) => None,
         }
     }
@@ -152,6 +176,7 @@ impl Op {
             Op::Bind { target, filter, .. } => {
                 target.cost() + filter.with.len() + filter.without.len()
             }
+            Op::EachStart(_, Some(near), _) | Op::Nearest { near, .. } => near.cost(),
             Op::EachStart(..) | Op::EachNext { .. } | Op::Jump(_) | Op::KeepLocals(_) => 0,
             Op::Do(action, _) => match action {
                 Action::Let(value) | Action::Assign { value, .. } => value.cost(),
@@ -305,16 +330,36 @@ impl<'a> Lowering<'a> {
                 name,
                 with,
                 without,
+                near,
                 body,
             } => {
                 let pos = stmt.pos;
                 let filter = self.names.filter(with, without);
-                self.ops.push(Op::EachStart(filter, pos));
+                let near = near.as_ref().map(|near| self.near(near));
+                self.ops.push(Op::EachStart(filter, near, pos));
                 let next = self.ops.len();
                 self.ops.push(Op::EachNext { end: 0, pos });
                 self.bound_block(name, body);
                 self.ops.push(Op::Jump(next));
                 return self.land(next);
+            }
+            StmtKind::Nearest {
+                name,
+                with,
+                without,
+                near,
+                then,
+                otherwise,
+            } => {
+                let branch = self.ops.len();
+                self.ops.push(Op::Nearest {
+                    filter: self.names.filter(with, without),
+                    near: self.near(near),
+                    otherwise: 0,
+                    pos: stmt.pos,
+                });
+                self.bound_block(name, then);
+                return self.otherwise(branch, otherwise);
             }
             StmtKind::Wait(seconds) => return self.ops.push(Op::Wait(self.expr(seconds))),
             StmtKind::WaitUntil(condition) => {
@@ -364,6 +409,14 @@ impl<'a> Lowering<'a> {
             StmtKind::Despawn => Action::Despawn,
         };
         self.ops.push(Op::Do(action, stmt.pos));
+    }
+
+    fn near(&self, near: &ast::Near) -> Near {
+        let fields = near.fields.iter();
+        Near {
+            center: fields.map(|(c, f)| self.field(None, c, f)).collect(),
+            radius: near.radius.as_ref().map(|e| self.expr(e)),
+        }
     }
 
     fn init(&self, init: &ast::Init) -> Init {
@@ -434,6 +487,7 @@ impl<'a> Lowering<'a> {
             Op::JumpIfNot(_, to)
             | Op::Jump(to)
             | Op::Bind { otherwise: to, .. }
+            | Op::Nearest { otherwise: to, .. }
             | Op::EachNext { end: to, .. } => *to = here,
             _ => unreachable!("only jumps are given a target"),
         }
@@ -444,6 +498,7 @@ impl<'a> Lowering<'a> {
 mod tests {
     use super::*;
     use crate::parser::parse;
+    use engine_core::FieldDef;
 
     /// One word per op of the first rule's body.
     fn list(src: &str) -> Vec<String> {
@@ -451,7 +506,10 @@ mod tests {
         let mut registry = Registry::default();
         let a = Schema {
             name: "A".into(),
-            fields: Vec::new(),
+            fields: vec![FieldDef {
+                name: "x".into(),
+                default: Value::Float(0.0),
+            }],
         };
         registry.register_dynamic(a).unwrap();
         let names = Names {
@@ -472,6 +530,7 @@ mod tests {
                 Op::JumpIfNot(_, to) => format!("unless -> {to}"),
                 Op::Bind { otherwise, .. } => format!("bind -> {otherwise}"),
                 Op::EachStart(..) => "each".into(),
+                Op::Nearest { otherwise, .. } => format!("nearest -> {otherwise}"),
                 Op::EachNext { end, .. } => format!("next -> {end}"),
                 Op::Jump(to) => format!("goto {to}"),
                 Op::KeepLocals(n) => format!("keep {n}"),
@@ -525,6 +584,22 @@ mod tests {
         assert_eq!(
             list("rule r for A { each e for A { let b = e } despawn }"),
             ["each", "next -> 5", "let", "keep 0", "goto 1", "despawn"]
+        );
+    }
+
+    #[test]
+    fn lowers_nearest_to_a_branch() {
+        let src = "rule r for A { nearest e for A by A.x { despawn } else { add A } remove A }";
+        assert_eq!(
+            list(src),
+            [
+                "nearest -> 4",
+                "despawn",
+                "keep 0",
+                "goto 5",
+                "add",
+                "remove"
+            ]
         );
     }
 }

@@ -4,8 +4,10 @@ use std::ops::Range;
 
 use engine_core::Entity;
 
-/// A position; unused dimensions are 0.
-pub(crate) type Position = [f64; 3];
+pub(crate) const MAX_DIMENSIONS: usize = 3;
+
+/// Unused dimensions are 0.
+pub(crate) type Position = [f64; MAX_DIMENSIONS];
 
 /// The positions of entities, as they were when this was made.
 ///
@@ -61,10 +63,6 @@ impl Points {
             nodes,
             entities: points.into_iter().map(|(_, e)| e).collect(),
         }
-    }
-
-    pub(crate) fn len(&self) -> usize {
-        self.entities.len()
     }
 
     /// Entities at most `radius` from `center`, in id order. Adds how many
@@ -268,7 +266,7 @@ mod tests {
     fn strange_numbers() {
         let (nan, inf) = (f64::NAN, f64::INFINITY);
         let (points, e) = line(&[nan, 1.0, inf, -inf, 1e200, -1e200, -0.0]);
-        assert_eq!(points.len(), 4);
+        assert_eq!(points.entities.len(), 4);
         let within = |x: f64, radius| points.within([x, 0.0, 0.0], radius, &mut 0);
         assert_eq!(within(0.0, -1.0), []);
         assert_eq!(within(0.0, nan), []);

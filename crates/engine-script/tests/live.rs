@@ -342,6 +342,27 @@ fn events_that_lost_their_declaration_are_dropped() {
 }
 
 #[test]
+fn an_edited_component_is_searched_by_the_right_field() {
+    let src = |fields| format!("component P {{ {fields} }}");
+    let find = "component A { near = none }
+                rule r for A, P { nearest e for P by P.x { A.near = e } }";
+    let mut g = Game::new(&[("p", &src("x = 0.0, y = 0.0")), ("find", find)]);
+    let a = spawn(&mut g.w, &["A", "P"]);
+    let p = id(&g.w, "P");
+    let [by_x, _by_y] = [(1.0, 9.0), (9.0, 1.0)].map(|(x, y)| {
+        let e = spawn(&mut g.w, &["P"]);
+        g.w.set_field(e, p, "x", Value::Float(x)).unwrap();
+        g.w.set_field(e, p, "y", Value::Float(y)).unwrap();
+        e
+    });
+    for fields in ["y = 0.0, x = 0.0", "z = 0.0, y = 0.0, x = 0.0"] {
+        assert_eq!(g.load("p", &src(fields)), [""; 0]);
+        g.steps(1);
+        assert_eq!(g.get(a, "A.near"), Value::Entity(Some(by_x)));
+    }
+}
+
+#[test]
 fn scripts_and_groups_of_the_host_can_share_a_name() {
     let mut g = Game::new(&[]);
     let host: (String, engine_core::System) = ("host".into(), Box::new(|_, _, _| {}));

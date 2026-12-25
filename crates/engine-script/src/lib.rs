@@ -8,7 +8,6 @@ mod fiber;
 mod file;
 mod lexer;
 mod live;
-#[allow(dead_code)]
 mod near;
 mod parser;
 mod run;
