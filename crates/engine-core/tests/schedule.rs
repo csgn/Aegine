@@ -109,3 +109,18 @@ fn command_with_unregistered_component_is_not_hidden() {
     c.add(e, ComponentId(99));
     c.apply(&mut w);
 }
+
+#[test]
+fn closure_systems_keep_their_state() {
+    let mut w = World::new();
+    w.insert_resource(0_i32);
+    let mut calls = 0;
+    let mut s = Schedule::default();
+    s.add("count", move |w: &mut World, _: &mut Commands, _: f64| {
+        calls += 1;
+        *w.resource_mut::<i32>().unwrap() = calls;
+    });
+    s.step(&mut w, 0.1);
+    s.step(&mut w, 0.1);
+    assert_eq!(w.resource::<i32>(), Some(&2));
+}
