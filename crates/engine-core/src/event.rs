@@ -29,6 +29,10 @@ impl Events {
         self.pending.len()
     }
 
+    pub(crate) fn pending_mut(&mut self) -> &mut [Event] {
+        &mut self.pending
+    }
+
     pub(crate) fn swap(&mut self) {
         self.readable.clear();
         std::mem::swap(&mut self.readable, &mut self.pending);

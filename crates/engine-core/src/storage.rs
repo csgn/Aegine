@@ -94,6 +94,27 @@ impl DynColumn {
     fn field_index(&self, field: &str) -> Option<usize> {
         self.fields.iter().position(|f| f.name == field)
     }
+
+    /// Changes the fields. Values move to the field with the same name and type,
+    /// unless they are still the old default.
+    pub(crate) fn redefine(&mut self, fields: &[FieldDef]) {
+        let kept = |f: &FieldDef| {
+            let i = self.field_index(&f.name)?;
+            (self.fields[i].default.ty() == f.default.ty()).then_some(i)
+        };
+        let sources: Vec<_> = fields.iter().map(kept).collect();
+        for row in &mut self.rows {
+            let values = fields
+                .iter()
+                .zip(&sources)
+                .map(|(f, source)| match *source {
+                    Some(i) if row[i] != self.fields[i].default => row[i].clone(),
+                    _ => f.default.clone(),
+                });
+            *row = values.collect();
+        }
+        self.fields = fields.to_vec();
+    }
 }
 
 impl Column for DynColumn {

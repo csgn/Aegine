@@ -2,7 +2,7 @@ use std::any::TypeId;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::storage::{Column, DynColumn, TypedColumn};
-use crate::value::{EcsError, Reflect, Schema};
+use crate::value::{EcsError, FieldDef, Reflect, Schema};
 
 /// Identifies a component within the `Registry` that issued it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
@@ -50,14 +50,33 @@ impl Registry {
         if self.by_name.contains_key(&schema.name) {
             return Err(EcsError::DuplicateComponent);
         }
-        let mut names = BTreeSet::new();
-        if !schema.fields.iter().all(|f| names.insert(&f.name)) {
-            return Err(EcsError::DuplicateField);
-        }
+        check_fields(&schema.fields)?;
         let id = ComponentId(self.components.len() as u32);
         self.by_name.insert(schema.name.clone(), id);
         self.components.push(ComponentInfo { schema, new_column });
         Ok(id)
+    }
+
+    /// Replaces the fields of a component that was registered with
+    /// `register_dynamic`. Its columns must be changed as well.
+    pub(crate) fn redefine(
+        &mut self,
+        id: ComponentId,
+        fields: Vec<FieldDef>,
+    ) -> Result<(), EcsError> {
+        if self.by_type.values().any(|&typed| typed == id) {
+            return Err(EcsError::NotDynamic);
+        }
+        let info = self.components.get_mut(id.0 as usize);
+        let info = info.ok_or(EcsError::UnknownComponent)?;
+        check_fields(&fields)?;
+        info.schema.fields = fields;
+        Ok(())
+    }
+
+    /// The schemas of all components, in the order they were registered.
+    pub fn schemas(&self) -> impl Iterator<Item = &Schema> {
+        self.components.iter().map(|info| &info.schema)
     }
 
     pub fn id(&self, name: &str) -> Option<ComponentId> {
@@ -81,5 +100,14 @@ impl Registry {
     pub fn new_column(&self, id: ComponentId) -> Box<dyn Column> {
         let info = &self.components[id.0 as usize];
         (info.new_column)(&info.schema)
+    }
+}
+
+fn check_fields(fields: &[FieldDef]) -> Result<(), EcsError> {
+    let mut names = BTreeSet::new();
+    if fields.iter().all(|f| names.insert(&f.name)) {
+        Ok(())
+    } else {
+        Err(EcsError::DuplicateField)
     }
 }

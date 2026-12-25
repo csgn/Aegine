@@ -4,8 +4,8 @@ use crate::component::{ComponentId, Registry};
 use crate::entity::{Entities, Entity};
 use crate::event::{Event, Events};
 use crate::resource::Resources;
-use crate::storage::{Archetype, Column, TypedColumn};
-use crate::value::{EcsError, Reflect, Value};
+use crate::storage::{Archetype, Column, DynColumn, TypedColumn};
+use crate::value::{EcsError, FieldDef, Reflect, Value};
 
 #[derive(Clone, Copy)]
 struct Location {
@@ -178,6 +178,23 @@ impl World {
         Ok((column.ok_or(EcsError::MissingComponent)?, at.row))
     }
 
+    /// Replaces the fields of a component that was registered with
+    /// `register_dynamic`. Entities keep the values of fields whose name and
+    /// type stay the same, except that a value equal to the old default becomes
+    /// the new default. Field indices can change.
+    pub fn redefine(&mut self, c: ComponentId, fields: Vec<FieldDef>) -> Result<(), EcsError> {
+        self.registry.redefine(c, fields)?;
+        let fields = &self.registry.schema(c).fields;
+        for archetype in &mut self.archetypes {
+            if let Some(column) = archetype.column_mut(c) {
+                let column = column.as_any_mut().downcast_mut::<DynColumn>();
+                let column = column.expect("the registry knows it is dynamic");
+                column.redefine(fields);
+            }
+        }
+        Ok(())
+    }
+
     /// Entities that have all of `with` and none of `without`, in id order.
     pub fn query(&self, with: &[ComponentId], without: &[ComponentId]) -> Vec<Entity> {
         let mut found: Vec<Entity> = self
@@ -238,6 +255,11 @@ impl World {
     /// How many events were emitted since the last `swap_events`.
     pub fn pending_events(&self) -> usize {
         self.events.pending()
+    }
+
+    /// The events emitted since the last `swap_events`.
+    pub fn pending_events_mut(&mut self) -> &mut [Event] {
+        self.events.pending_mut()
     }
 
     /// Starts a new frame of events. `Schedule::step` calls this.

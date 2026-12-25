@@ -1,7 +1,7 @@
 mod common;
 
 use common::{health_schema, Position, Velocity};
-use engine_core::{ComponentId, EcsError, Value, World};
+use engine_core::{ComponentId, EcsError, FieldDef, Schema, Value, World};
 
 fn setup() -> (World, ComponentId, ComponentId) {
     let mut w = World::new();
@@ -151,4 +151,65 @@ fn fields_can_be_accessed_by_index() {
         let unknown = Err(EcsError::UnknownField);
         assert_eq!(w.set_field_at(e, c, 9, value), unknown);
     }
+}
+
+fn field(name: &str, default: Value) -> FieldDef {
+    FieldDef {
+        name: name.into(),
+        default,
+    }
+}
+
+#[test]
+fn redefining_a_component_keeps_what_still_fits() {
+    let mut w = World::new();
+    let fields = vec![
+        field("kept", Value::Int(1)),
+        field("gone", Value::Int(1)),
+        field("retyped", Value::Int(1)),
+        field("tuned", Value::Int(1)),
+    ];
+    let name = "C".into();
+    let c = w.registry.register_dynamic(Schema { name, fields });
+    let c = c.unwrap();
+    let other = w.registry.register::<Position>().unwrap();
+    let (a, b) = (w.spawn(), w.spawn());
+    for e in [a, b] {
+        w.add(e, c).unwrap();
+    }
+    // In another archetype.
+    w.add(b, other).unwrap();
+    w.set_field(b, c, "kept", Value::Int(7)).unwrap();
+    w.set_field(b, c, "tuned", Value::Int(8)).unwrap();
+    let new = vec![
+        field("tuned", Value::Int(2)),
+        field("added", Value::Bool(true)),
+        field("retyped", Value::Float(0.5)),
+        field("kept", Value::Int(1)),
+    ];
+    w.redefine(c, new).unwrap();
+    let values = |w: &World, e| [0, 1, 2, 3].map(|i| w.get_field_at(e, c, i).unwrap());
+    let (added, retyped) = (Value::Bool(true), Value::Float(0.5));
+    // A value that was still the default follows the new default.
+    let want = [Value::Int(2), added.clone(), retyped.clone(), Value::Int(1)];
+    assert_eq!(values(&w, a), want);
+    let want = [Value::Int(8), added, retyped, Value::Int(7)];
+    assert_eq!(values(&w, b), want);
+    assert_eq!(w.get_field(a, c, "gone"), Err(EcsError::UnknownField));
+    let new = w.spawn();
+    w.add(new, c).unwrap();
+    assert_eq!(values(&w, new), values(&w, a));
+}
+
+#[test]
+fn bad_redefinitions_change_nothing() {
+    let mut w = World::new();
+    let pos = w.registry.register::<Position>().unwrap();
+    let health = w.registry.register_dynamic(health_schema()).unwrap();
+    let twice = vec![field("a", Value::Int(1)), field("a", Value::Int(1))];
+    assert_eq!(w.redefine(pos, Vec::new()), Err(EcsError::NotDynamic));
+    assert_eq!(w.redefine(health, twice), Err(EcsError::DuplicateField));
+    let unknown = w.redefine(ComponentId(9), Vec::new());
+    assert_eq!(unknown, Err(EcsError::UnknownComponent));
+    assert_eq!(w.registry.schema(health), &health_schema());
 }

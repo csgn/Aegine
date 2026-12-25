@@ -65,6 +65,8 @@ pub enum EcsError {
     TypeMismatch,
     DuplicateComponent,
     DuplicateField,
+    /// The component is defined in Rust, so it cannot change at run time.
+    NotDynamic,
 }
 
 impl fmt::Display for EcsError {
@@ -77,6 +79,7 @@ impl fmt::Display for EcsError {
             EcsError::TypeMismatch => "value has the wrong type for the field",
             EcsError::DuplicateComponent => "component name is already registered",
             EcsError::DuplicateField => "schema has two fields with the same name",
+            EcsError::NotDynamic => "component is defined in Rust",
         })
     }
 }

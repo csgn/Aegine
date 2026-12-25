@@ -1,7 +1,7 @@
 mod common;
 
 use common::{Position, Velocity};
-use engine_core::{Commands, ComponentId, Event, Schedule, Value, World};
+use engine_core::{Commands, ComponentId, Event, Schedule, System, Value, World};
 
 #[test]
 fn commands_on_despawned_entity_are_ignored() {
@@ -170,4 +170,24 @@ fn step_with_reports_each_system_after_its_commands() {
         seen.push((name.to_owned(), w.entity_count()));
     });
     assert_eq!(seen, [("one".into(), 1), ("two".into(), 2)]);
+}
+
+#[test]
+fn a_group_is_replaced_in_place() {
+    let nothing = |name: &str| {
+        (
+            name.to_owned(),
+            Box::new(|_: &mut World, _: &mut Commands, _: f64| {}) as System,
+        )
+    };
+    let mut s = Schedule::default();
+    s.add("first", |_, _, _| {});
+    s.set_group("g", vec![nothing("a"), nothing("b")]);
+    s.add("last", |_, _, _| {});
+    let names = |s: &Schedule| s.names().map(str::to_owned).collect::<Vec<_>>();
+    assert_eq!(names(&s), ["first", "a", "b", "last"]);
+    s.set_group("g", Vec::new());
+    assert_eq!(names(&s), ["first", "last"]);
+    s.set_group("g", vec![nothing("c")]);
+    assert_eq!(names(&s), ["first", "c", "last"]);
 }
