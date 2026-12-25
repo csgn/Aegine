@@ -1,0 +1,101 @@
+mod common;
+
+use common::{Position, Velocity};
+use engine_core::{Commands, Event, Schedule, Value, World};
+
+#[test]
+fn commands_on_despawned_entity_are_ignored() {
+    let mut w = World::new();
+    let pos = w.registry.register::<Position>().unwrap();
+    let vel = w.registry.register::<Velocity>().unwrap();
+    let (e, other) = (w.spawn(), w.spawn());
+    let mut c = Commands::default();
+    c.despawn(e);
+    c.add(e, pos);
+    c.remove(e, pos);
+    c.despawn(e);
+    c.remove(other, vel);
+    c.add(other, pos);
+    c.apply(&mut w);
+    assert!(!w.is_alive(e));
+    assert!(w.has(other, pos));
+}
+
+#[test]
+fn commands_are_applied_once() {
+    let mut w = World::new();
+    let pos = w.registry.register::<Position>().unwrap();
+    let e = w.spawn();
+    let mut c = Commands::default();
+    c.add(e, pos);
+    c.apply(&mut w);
+    w.remove(e, pos).unwrap();
+    c.apply(&mut w);
+    assert!(!w.has(e, pos));
+}
+
+fn movement(w: &mut World, _: &mut Commands, dt: f64) {
+    let pos = w.registry.id("Position").unwrap();
+    let vel = w.registry.id("Velocity").unwrap();
+    for e in w.query(&[pos, vel], &[]) {
+        let v = w.get::<Velocity>(e).unwrap().x;
+        w.get_mut::<Position>(e).unwrap().x += v * dt;
+    }
+}
+
+#[test]
+fn movement_is_deterministic() {
+    let run = || {
+        let mut w = World::new();
+        let pos = w.registry.register::<Position>().unwrap();
+        let vel = w.registry.register::<Velocity>().unwrap();
+        let e = w.spawn();
+        w.add(e, pos).unwrap();
+        w.add(e, vel).unwrap();
+        w.set_field(e, vel, "x", Value::Float(60.0)).unwrap();
+        let mut s = Schedule::default();
+        s.add("movement", movement);
+        for _ in 0..60 {
+            s.step(&mut w, 1.0 / 60.0);
+        }
+        w.get::<Position>(e).unwrap().x
+    };
+    let x = run();
+    assert_eq!(x.to_bits(), run().to_bits());
+    assert!((x - 60.0).abs() < 1e-9);
+}
+
+#[test]
+fn step_swaps_events_then_applies_commands_after_each_system() {
+    fn first(w: &mut World, c: &mut Commands, _: f64) {
+        let pos = w.registry.id("Position").unwrap();
+        for e in w.query(&[], &[pos]) {
+            c.add(e, pos);
+        }
+        w.emit(Event {
+            name: "ran".into(),
+            args: vec![],
+            source: None,
+        });
+    }
+    // Sees the component `first` queued, and only last frame's events.
+    fn second(w: &mut World, _: &mut Commands, _: f64) {
+        let pos = w.registry.id("Position").unwrap();
+        let seen = (w.query(&[pos], &[]).len(), w.events("ran").len());
+        w.resource_mut::<Vec<(usize, usize)>>().unwrap().push(seen);
+    }
+    let mut w = World::new();
+    w.registry.register::<Position>().unwrap();
+    w.spawn();
+    w.insert_resource(Vec::<(usize, usize)>::new());
+    let mut s = Schedule::default();
+    s.add("first", first);
+    s.add("second", second);
+    assert_eq!(s.names().collect::<Vec<_>>(), ["first", "second"]);
+    s.step(&mut w, 0.1);
+    s.step(&mut w, 0.1);
+    assert_eq!(
+        w.resource::<Vec<(usize, usize)>>().unwrap(),
+        &[(1, 0), (1, 1)]
+    );
+}
