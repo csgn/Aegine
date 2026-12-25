@@ -34,7 +34,8 @@ enum Wait {
 }
 
 impl Fibers {
-    /// Runs one frame. `matching` is sorted.
+    /// Runs one frame. `matching` is sorted. Fails only if the rule must stop
+    /// for this frame; the remaining fibers then stay as they are.
     pub(crate) fn step(
         &mut self,
         system: &RuleSystem,
@@ -42,7 +43,8 @@ impl Fibers {
         world: &mut World,
         commands: &mut Commands,
         dt: f64,
-    ) {
+    ) -> Result<(), Failure> {
+        let mut steps = 0;
         self.states.retain(|e, _| matching.binary_search(e).is_ok());
         for &entity in matching {
             let state = self
@@ -52,6 +54,7 @@ impl Fibers {
             let Some(paused) = state else {
                 continue;
             };
+            system.check_steps(steps)?;
             let mut body = Body {
                 world,
                 commands,
@@ -60,6 +63,7 @@ impl Fibers {
                 dt,
                 entity,
                 frame: &mut paused.frame,
+                steps: &mut steps,
             };
             match advance(&mut body, &mut paused.wait, &system.code) {
                 Ok(true) => {}
@@ -70,6 +74,7 @@ impl Fibers {
                 }
             }
         }
+        Ok(())
     }
 }
 

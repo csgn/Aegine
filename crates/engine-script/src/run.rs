@@ -20,6 +20,11 @@ pub const MAX_PENDING_EVENTS: usize = 10_000;
 /// keeps loops that never wait from freezing the game.
 pub const MAX_STEPS: usize = 10_000;
 
+/// How many steps one rule may take in a frame, over all entities and events.
+/// Each run of its body counts as one more. The rule skips the rest of its work
+/// in that frame.
+pub const MAX_FRAME_STEPS: usize = 2_000_000;
+
 /// Scripts cannot spawn while this many entities are alive or about to be.
 pub const MAX_ENTITIES: usize = 100_000;
 
@@ -36,6 +41,8 @@ pub enum RuntimeErrorKind {
     TooManyEntities,
     /// The body took `MAX_STEPS` steps without a `wait`.
     TooManySteps,
+    /// The rule took `MAX_FRAME_STEPS` steps in one frame.
+    TooManyFrameSteps,
     /// The world refused an access, for example because the component's
     /// `Reflect` implementation did.
     Ecs(EcsError),
@@ -115,17 +122,17 @@ impl RuleSystem {
     ) -> Result<(), Failure> {
         let with = component_ids(world, &self.rule.with)?;
         let without = component_ids(world, &self.rule.without)?;
+        let mut steps = 0;
         let name = match &self.rule.trigger {
             Trigger::Event(name) => name,
             Trigger::Frame => {
                 for entity in world.query(&with, &without) {
-                    self.run_once(world, commands, dt, entity, None);
+                    self.run_once(world, commands, dt, entity, None, &mut steps)?;
                 }
                 return Ok(());
             }
             Trigger::Fiber => {
-                fibers.step(self, &world.query(&with, &without), world, commands, dt);
-                return Ok(());
+                return fibers.step(self, &world.query(&with, &without), world, commands, dt);
             }
         };
         let schema = &self.events[&name.text];
@@ -145,13 +152,23 @@ impl RuleSystem {
                 with.iter().all(|&c| world.has(e, c)) && !without.iter().any(|&c| world.has(e, c))
             });
             for entity in targets {
-                self.run_once(world, commands, dt, entity, Some((schema, &event.args)));
+                let event = Some((schema, event.args.as_slice()));
+                self.run_once(world, commands, dt, entity, event, &mut steps)?;
             }
         }
         Ok(())
     }
 
-    /// Runs the whole body for `entity` and reports its failure.
+    /// Fails if the rule has used up its steps for this frame.
+    pub(crate) fn check_steps(&self, steps: usize) -> Result<(), Failure> {
+        if steps >= MAX_FRAME_STEPS {
+            return Err((self.rule.name.pos, RuntimeErrorKind::TooManyFrameSteps));
+        }
+        Ok(())
+    }
+
+    /// Runs the whole body for `entity` and reports its failure. Fails only if
+    /// the rule must stop for this frame.
     fn run_once(
         &self,
         world: &mut World,
@@ -159,7 +176,9 @@ impl RuleSystem {
         dt: f64,
         entity: Entity,
         event: Option<(&Schema, &[Value])>,
-    ) {
+        steps: &mut usize,
+    ) -> Result<(), Failure> {
+        self.check_steps(*steps)?;
         let mut body = Body {
             world,
             commands,
@@ -168,10 +187,12 @@ impl RuleSystem {
             dt,
             entity,
             frame: &mut Frame::default(),
+            steps,
         };
         if let Err(failure) = body.run(&self.code) {
             self.report(world, failure, Some(entity));
         }
+        Ok(())
     }
 
     pub(crate) fn report(&self, world: &mut World, (pos, kind): Failure, entity: Option<Entity>) {
@@ -239,19 +260,22 @@ pub(crate) struct Body<'a> {
     pub(crate) dt: f64,
     pub(crate) entity: Entity,
     pub(crate) frame: &'a mut Frame,
+    /// Steps the rule has taken in this frame.
+    pub(crate) steps: &'a mut usize,
 }
 
 impl Body<'_> {
     /// Continues at `frame.at` until a wait or the end of `code`.
     pub(crate) fn run(&mut self, code: &[Op]) -> Result<Outcome, Failure> {
-        let mut steps = 0;
+        *self.steps += 1;
+        let limit = *self.steps + MAX_STEPS;
         let mut pos = Pos { line: 1, column: 1 };
         while let Some(op) = code.get(self.frame.at) {
             pos = op.pos().unwrap_or(pos);
-            if steps == MAX_STEPS {
+            if *self.steps == limit {
                 return Err((pos, RuntimeErrorKind::TooManySteps));
             }
-            steps += 1;
+            *self.steps += 1;
             self.frame.at += 1;
             match op {
                 Op::Do(stmt) => self.stmt(stmt)?,

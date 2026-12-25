@@ -1,7 +1,7 @@
 mod common;
 
 use common::{id, load, spawn};
-use engine_core::{Entity, Event, Value};
+use engine_core::{Entity, Event, Value, World};
 use engine_script::{runtime_errors, RuntimeErrorKind, MAX_PENDING_EVENTS};
 
 const SRC: &str = "component H { hp = 10 } component Dead {}
@@ -157,4 +157,36 @@ fn runaway_events_are_limited() {
         assert!(w.pending_events() <= MAX_PENDING_EVENTS);
     }
     assert_eq!(runtime_errors(&w)[0].kind, RuntimeErrorKind::TooManyEvents);
+}
+
+#[test]
+fn many_events_for_many_entities_cannot_freeze_a_frame() {
+    let (mut w, mut s) = load(
+        "component A { n = 0 } event e {}
+         on e for A { A.n += 1 }",
+    );
+    let es: Vec<_> = (0..1_000).map(|_| spawn(&mut w, &["A"])).collect();
+    let e = || Event {
+        name: "e".into(),
+        args: vec![],
+        source: None,
+    };
+    for _ in 0..10_000 {
+        w.emit(e());
+    }
+    s.step(&mut w, 0.1);
+    let [error] = runtime_errors(&w) else {
+        panic!("{:?}", runtime_errors(&w))
+    };
+    assert_eq!(error.kind, RuntimeErrorKind::TooManyFrameSteps);
+    assert_eq!((error.entity, error.count), (None, 1));
+
+    // The next frame is unaffected.
+    let last = |w: &World| w.get_field(es[999], id(w, "A"), "n").unwrap();
+    let Value::Int(before) = last(&w) else {
+        panic!()
+    };
+    w.emit(e());
+    s.step(&mut w, 0.1);
+    assert_eq!(last(&w), Value::Int(before + 1));
 }

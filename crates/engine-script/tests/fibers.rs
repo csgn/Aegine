@@ -2,7 +2,7 @@ mod common;
 
 use common::{id, load, only_error, spawn};
 use engine_core::{Entity, Schedule, Value, World};
-use engine_script::RuntimeErrorKind;
+use engine_script::{runtime_errors, RuntimeErrorKind, MAX_FRAME_STEPS, MAX_STEPS};
 
 const DT: f64 = 1.0 / 60.0;
 
@@ -117,4 +117,21 @@ fn a_failed_fiber_does_not_restart() {
         only_error(&w),
         ("f".into(), RuntimeErrorKind::DivisionByZero, 1)
     );
+}
+
+#[test]
+fn many_endless_loops_cannot_freeze_a_frame() {
+    let (mut w, mut s) = load("component A {} fiber f for A { while true { } }");
+    for _ in 0..1_000 {
+        spawn(&mut w, &["A"]);
+    }
+    s.step(&mut w, DT);
+    let kinds: Vec<_> = runtime_errors(&w)
+        .iter()
+        .map(|e| (e.kind, e.count))
+        .collect();
+    let stopped = (MAX_FRAME_STEPS / MAX_STEPS) as u64;
+    assert_eq!(kinds[1], (RuntimeErrorKind::TooManyFrameSteps, 1));
+    assert_eq!(kinds[0].0, RuntimeErrorKind::TooManySteps);
+    assert!(kinds[0].1 <= stopped);
 }

@@ -87,6 +87,7 @@ Yeni ayrılmış sözcükler: `fiber behavior spawn wait until while`.
 ### Sınırlar ve hatalar
 
 - Bir gövde `wait` veya bitişe ulaşmadan `MAX_STEPS` işlem yürütürse: `RuntimeErrorKind::TooManySteps`; gövde durur.
+- Bir kural veya fiber sistemi tek karede, tüm nesneler ve olaylar toplamında `MAX_FRAME_STEPS = 2_000_000` işleme ulaşırsa: `RuntimeErrorKind::TooManyFrameSteps`; sistem o karedeki kalan işini atlar. Her gövde çalıştırması bir işlem daha sayılır. (Uygulama sırasında eklendi: çok olay × çok nesne motoru donduruyordu.)
 - `spawn` anında yaşayan nesneler ile aynı kuyruktaki `spawn`'ların toplamı `MAX_ENTITIES` ise: `RuntimeErrorKind::TooManyEntities`; gövde durur.
 
 ### `add` ve `spawn`
