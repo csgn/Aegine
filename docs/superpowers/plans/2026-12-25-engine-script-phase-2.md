@@ -104,6 +104,9 @@ literal   = [ "-" ] INT | [ "-" ] FLOAT | STRING | "true" | "false"
 - Olay bir sonraki karede işlenir (`World::events`). Olaylar gönderim sırasıyla ele alınır.
 - `source: Some(e)`: yalnız `e`, yaşıyor ve filtreye uyuyorsa. `source: None`: filtreye uyan tüm nesneler.
 - `emit`: `source` geçerli nesnedir. `broadcast`: `source` `None`'dır. Yazılmayan alanlar varsayılan değeri alır. `args` sırası olay tanımındaki alan sırasıdır.
+- Bir sonraki kareyi bekleyen olay sayısı `MAX_PENDING_EVENTS = 10_000` olduğunda `emit` ve `broadcast`, `TooManyEvents` hatası verir. Rust tarafının `World::emit` çağrısı sınırlanmaz.
+- `emit died despawn`: nesne bir sonraki karede ölü olduğundan `on died` onun için çalışmaz.
+- Aynı `World`'de derlenen script'ler ortak bir olayı aynı alanlar ve sırayla tanımlamalıdır; varsayılanlar farklı olabilir. Çalışma anı hataları script sıra numarası (`script`) taşır.
 - Int taşması ve Int sıfıra bölme çalışma anı hatasıdır. Float IEEE kurallarına uyar.
 - Çalışma anı hatası, gövdeyi yalnız o nesne için durdurur. Önceki yazımlar ve kuyruktaki komutlar korunur.
 
