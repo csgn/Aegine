@@ -35,6 +35,12 @@ pub(crate) enum ExprKind {
         component: Name,
         field: Name,
     },
+    /// A field of the entity that a `with` or `each` calls `name`.
+    BoundField {
+        name: Name,
+        component: Name,
+        field: Name,
+    },
     EventField(Name),
     Has(Name),
     /// The target type is `Int` or `Float`.
@@ -76,6 +82,8 @@ pub(crate) enum StmtKind {
         value: Expr,
     },
     Assign {
+        /// The name of a bound entity; `None` is the one the body runs for.
+        on: Option<Name>,
         component: Name,
         field: Name,
         op: Option<BinaryOp>,
@@ -102,6 +110,15 @@ pub(crate) enum StmtKind {
     While {
         condition: Expr,
         body: Vec<Stmt>,
+    },
+    /// Runs `then` with `name` bound to the target if that matches the filter.
+    With {
+        target: Expr,
+        name: Name,
+        with: Vec<Name>,
+        without: Vec<Name>,
+        then: Vec<Stmt>,
+        otherwise: Vec<Stmt>,
     },
 }
 

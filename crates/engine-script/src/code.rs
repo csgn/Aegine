@@ -11,6 +11,15 @@ pub(crate) enum Op {
     Jump(usize),
     /// Ends a block: keeps only the first n locals.
     KeepLocals(usize),
+    /// Starts a `with` block: adds the target as a local if it matches the
+    /// filter, or else continues at `otherwise`.
+    Bind {
+        target: Expr,
+        name: String,
+        with: Vec<Name>,
+        without: Vec<Name>,
+        otherwise: usize,
+    },
     /// Stops for a number of seconds.
     Wait(Expr),
     /// Stops until the condition is true.
@@ -23,6 +32,7 @@ impl Op {
         match self {
             Op::Do(stmt) => Some(stmt.pos),
             Op::JumpIfNot(e, _) | Op::Wait(e) | Op::WaitUntil(e) => Some(e.pos),
+            Op::Bind { target, .. } => Some(target.pos),
             Op::Jump(_) | Op::KeepLocals(_) => None,
         }
     }
@@ -32,6 +42,12 @@ impl Op {
         let fields = |fields: &[(Name, Expr)]| fields.iter().map(|(_, e)| e.cost()).sum::<usize>();
         1 + match self {
             Op::JumpIfNot(e, _) | Op::Wait(e) | Op::WaitUntil(e) => e.cost(),
+            Op::Bind {
+                target,
+                with,
+                without,
+                ..
+            } => target.cost() + with.len() + without.len(),
             Op::Jump(_) | Op::KeepLocals(_) => 0,
             Op::Do(stmt) => match &stmt.kind {
                 StmtKind::Let { value, .. } | StmtKind::Assign { value, .. } => value.cost(),
@@ -78,6 +94,30 @@ impl Lowering {
         }
     }
 
+    /// Lowers a block that begins with one local added by the op before it.
+    fn bound_block(&mut self, body: &[Stmt]) {
+        let outer = self.locals;
+        self.locals += 1;
+        for stmt in body {
+            self.stmt(stmt);
+        }
+        self.ops.push(Op::KeepLocals(outer));
+        self.locals = outer;
+    }
+
+    /// Lowers the `else` block, if any, of the branch at `from`.
+    fn otherwise(&mut self, from: usize, body: &[Stmt]) {
+        if body.is_empty() {
+            self.land(from);
+            return;
+        }
+        let skip = self.ops.len();
+        self.ops.push(Op::Jump(0));
+        self.land(from);
+        self.block(body);
+        self.land(skip);
+    }
+
     fn stmt(&mut self, stmt: &Stmt) {
         match &stmt.kind {
             StmtKind::If {
@@ -87,15 +127,26 @@ impl Lowering {
             } => {
                 let branch = self.jump_if_not(condition);
                 self.block(then);
-                if otherwise.is_empty() {
-                    self.land(branch);
-                    return;
-                }
-                let skip = self.ops.len();
-                self.ops.push(Op::Jump(0));
-                self.land(branch);
-                self.block(otherwise);
-                self.land(skip);
+                self.otherwise(branch, otherwise);
+            }
+            StmtKind::With {
+                target,
+                name,
+                with,
+                without,
+                then,
+                otherwise,
+            } => {
+                let branch = self.ops.len();
+                self.ops.push(Op::Bind {
+                    target: target.clone(),
+                    name: name.text.clone(),
+                    with: with.clone(),
+                    without: without.clone(),
+                    otherwise: 0,
+                });
+                self.bound_block(then);
+                self.otherwise(branch, otherwise);
             }
             StmtKind::While { condition, body } => {
                 let start = self.jump_if_not(condition);
@@ -123,8 +174,9 @@ impl Lowering {
     /// Makes the jump at `from` go to the next op.
     fn land(&mut self, from: usize) {
         let here = self.ops.len();
-        if let Op::JumpIfNot(_, to) | Op::Jump(to) = &mut self.ops[from] {
-            *to = here;
+        match &mut self.ops[from] {
+            Op::JumpIfNot(_, to) | Op::Jump(to) | Op::Bind { otherwise: to, .. } => *to = here,
+            other => unreachable!("{other:?} does not jump"),
         }
     }
 }
@@ -150,6 +202,7 @@ mod tests {
                     other => panic!("{other:?}"),
                 },
                 Op::JumpIfNot(_, to) => format!("unless -> {to}"),
+                Op::Bind { otherwise, .. } => format!("bind -> {otherwise}"),
                 Op::Jump(to) => format!("goto {to}"),
                 Op::KeepLocals(n) => format!("keep {n}"),
                 Op::Wait(_) => "wait".into(),
@@ -186,6 +239,14 @@ mod tests {
         assert_eq!(
             list("fiber f for A { while true { let a = 1.0 wait a } wait until true }"),
             ["unless -> 5", "let", "wait", "keep 0", "goto 0", "until"]
+        );
+    }
+
+    #[test]
+    fn lowers_with_to_a_bind() {
+        assert_eq!(
+            list("rule r for A { with self as t for A { despawn } else { add A } remove A }"),
+            ["bind -> 4", "despawn", "keep 0", "goto 5", "add", "remove"]
         );
     }
 }

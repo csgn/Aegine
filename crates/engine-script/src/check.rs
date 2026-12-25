@@ -38,9 +38,17 @@ struct Checker<'a> {
     /// The event the current rule handles.
     event: Option<&'a Name>,
     in_fiber: bool,
-    /// Visible locals. The type is `None` if finding it already failed.
-    locals: Vec<(&'a str, Option<FieldType>)>,
+    locals: Vec<Local<'a>>,
     errors: Vec<Diagnostic>,
+}
+
+/// A visible local.
+struct Local<'a> {
+    name: &'a str,
+    /// `None` if finding it already failed.
+    ty: Option<FieldType>,
+    /// If a `with` or `each` binds the name: the `for` list.
+    bound: Option<&'a [Name]>,
 }
 
 impl<'a> Checker<'a> {
@@ -108,16 +116,8 @@ impl<'a> Checker<'a> {
     }
 
     fn rule(&mut self, rule: &'a Rule) {
-        for name in rule.with.iter().chain(&rule.without) {
-            self.known_component(name);
-        }
+        self.filter(&rule.with, &rule.without);
         self.with = rule.with.iter().map(|n| n.text.as_str()).collect();
-        for name in &rule.without {
-            if self.with.contains(&name.text.as_str()) {
-                let message = format!("'{}' is both required and excluded", name.text);
-                self.error(name.pos, message);
-            }
-        }
         self.in_fiber = matches!(rule.trigger, Trigger::Fiber);
         self.event = match &rule.trigger {
             Trigger::Frame | Trigger::Fiber => None,
@@ -127,6 +127,18 @@ impl<'a> Checker<'a> {
             }
         };
         self.block(&rule.body);
+    }
+
+    fn filter(&mut self, with: &[Name], without: &[Name]) {
+        for name in with.iter().chain(without) {
+            self.known_component(name);
+        }
+        for name in without {
+            if with.iter().any(|n| n.text == name.text) {
+                let message = format!("'{}' is both required and excluded", name.text);
+                self.error(name.pos, message);
+            }
+        }
     }
 
     fn known_event(&mut self, name: &Name) -> bool {
@@ -145,23 +157,54 @@ impl<'a> Checker<'a> {
         self.locals.truncate(outer);
     }
 
+    /// Checks a block in which `name` is an entity that matches `with`.
+    fn bound_block(&mut self, name: &'a Name, with: &'a [Name], body: &'a [Stmt]) {
+        self.new_name(name);
+        self.locals.push(Local {
+            name: &name.text,
+            ty: Some(FieldType::Entity),
+            bound: Some(with),
+        });
+        self.block(body);
+        self.locals.pop();
+    }
+
+    /// Returns whether `name` is still free.
+    fn new_name(&mut self, name: &Name) -> bool {
+        let free = self.local(&name.text).is_none();
+        if !free {
+            self.error(name.pos, format!("'{}' is already defined", name.text));
+        }
+        free
+    }
+
+    fn local(&self, name: &str) -> Option<&Local<'a>> {
+        self.locals.iter().rfind(|l| l.name == name)
+    }
+
     fn stmt(&mut self, stmt: &'a Stmt) {
         match &stmt.kind {
             StmtKind::Let { name, value } => {
                 let ty = self.infer(value);
-                if self.locals.iter().any(|(n, _)| *n == name.text) {
-                    self.error(name.pos, format!("'{}' is already defined", name.text));
-                } else {
-                    self.locals.push((&name.text, ty));
+                if self.new_name(name) {
+                    self.locals.push(Local {
+                        name: &name.text,
+                        ty,
+                        bound: None,
+                    });
                 }
             }
             StmtKind::Assign {
+                on,
                 component,
                 field,
                 op,
                 value,
             } => {
-                let mut ty = self.component_field(component, field);
+                let mut ty = match on {
+                    Some(name) => self.bound_field(name, component, field),
+                    None => self.component_field(component, field),
+                };
                 if op.is_some() {
                     ty = self.number(ty, field.pos);
                 }
@@ -201,17 +244,30 @@ impl<'a> Checker<'a> {
             StmtKind::Remove(name) => self.known_component(name),
             StmtKind::Despawn => {}
             StmtKind::Wait(seconds) => {
-                self.fiber_only(stmt.pos, "wait");
+                self.may_wait(stmt.pos);
                 self.expect(seconds, Some(FieldType::Float));
             }
             StmtKind::WaitUntil(condition) => {
-                self.fiber_only(stmt.pos, "wait");
+                self.may_wait(stmt.pos);
                 self.expect(condition, Some(FieldType::Bool));
             }
             StmtKind::While { condition, body } => {
                 self.fiber_only(stmt.pos, "while");
                 self.expect(condition, Some(FieldType::Bool));
                 self.block(body);
+            }
+            StmtKind::With {
+                target,
+                name,
+                with,
+                without,
+                then,
+                otherwise,
+            } => {
+                self.expect(target, Some(FieldType::Entity));
+                self.filter(with, without);
+                self.bound_block(name, with, then);
+                self.block(otherwise);
             }
         }
     }
@@ -243,6 +299,15 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// A bound entity could die or change during a wait.
+    fn may_wait(&mut self, pos: Pos) {
+        self.fiber_only(pos, "wait");
+        if self.in_fiber && self.locals.iter().any(|l| l.bound.is_some()) {
+            let message = "'wait' is not available inside 'with' or 'each'";
+            self.error(pos, message.into());
+        }
+    }
+
     fn event_field(&mut self, event: &Name, field: &Name) -> Option<FieldType> {
         let ty = self.events.get(event.text.as_str())?.get(&field.text);
         if ty.is_none() {
@@ -256,7 +321,29 @@ impl<'a> Checker<'a> {
     fn component_field(&mut self, component: &Name, field: &Name) -> Option<FieldType> {
         let name = component.text.as_str();
         if !self.with.contains(&name) {
-            let message = format!("'{name}' is not in this rule's 'for' list");
+            let message = if self.local(name).is_some_and(|l| l.bound.is_some()) {
+                format!("expected a field after '{name}.{}'", field.text)
+            } else {
+                format!("'{name}' is not in this rule's 'for' list")
+            };
+            self.error(component.pos, message);
+            return None;
+        }
+        self.field_type(component, field)
+    }
+
+    fn bound_field(&mut self, on: &Name, component: &Name, field: &Name) -> Option<FieldType> {
+        let name = &on.text;
+        let Some(local) = self.local(name) else {
+            self.error(on.pos, format!("unknown name '{name}'"));
+            return None;
+        };
+        let Some(with) = local.bound else {
+            self.error(on.pos, format!("'{name}' is not bound by 'with' or 'each'"));
+            return None;
+        };
+        if !with.iter().any(|n| n.text == component.text) {
+            let message = format!("'{}' is not in the 'for' list of '{name}'", component.text);
             self.error(component.pos, message);
             return None;
         }
@@ -318,14 +405,18 @@ impl<'a> Checker<'a> {
             ExprKind::Dt => Some(FieldType::Float),
             ExprKind::SelfEntity => Some(FieldType::Entity),
             ExprKind::Local(name) => {
-                let local = self.locals.iter().find(|(n, _)| n == name);
-                if let Some(&(_, ty)) = local {
-                    return ty;
+                if let Some(local) = self.local(name) {
+                    return local.ty;
                 }
                 self.error(e.pos, format!("unknown name '{name}'"));
                 None
             }
             ExprKind::Field { component, field } => self.component_field(component, field),
+            ExprKind::BoundField {
+                name,
+                component,
+                field,
+            } => self.bound_field(name, component, field),
             ExprKind::EventField(field) => match self.event {
                 Some(event) => self.event_field(event, field),
                 None => {
@@ -667,6 +758,56 @@ mod tests {
         }
         let valid = "rule r for P { let me = self if P.t != none and P.t != me { P.t = none }
         emit hit { by = self } to P.t emit hit to me spawn { P { t = self } } }";
+        assert_eq!(errors(&format!("{REFS}{valid}")), [""; 0]);
+    }
+
+    #[test]
+    fn with_blocks_are_checked() {
+        for (body, want) in [
+            (
+                "rule r for P { with 1 as t for P { } }",
+                "2:21: expected Entity, found Int",
+            ),
+            (
+                "rule r for P { with P.t as t for Nope { } }",
+                "2:34: unknown component 'Nope'",
+            ),
+            (
+                "rule r for P { with P.t as t for P without P { } }",
+                "2:44: 'P' is both required and excluded",
+            ),
+            (
+                "rule r for P { with P.t as t for D { t.P.x = 1.0 } }",
+                "2:40: 'P' is not in the 'for' list of 't'",
+            ),
+            (
+                "rule r for P { with P.t as t for P { t.P.y = 1.0 } }",
+                "2:42: component 'P' has no field 'y'",
+            ),
+            (
+                "rule r for P { with P.t as t for P { t.P = 1.0 } }",
+                "2:38: expected a field after 't.P'",
+            ),
+            (
+                "rule r for P { let t = P.t t.P.x = 1.0 }",
+                "2:28: 't' is not bound by 'with' or 'each'",
+            ),
+            (
+                "rule r for P { with P.t as t for P { } else { t.P.x = 1.0 } }",
+                "2:47: unknown name 't'",
+            ),
+            (
+                "rule r for P { let t = 1 with P.t as t for P { } }",
+                "2:38: 't' is already defined",
+            ),
+            (
+                "fiber f for P { with P.t as t for P { wait 1.0 } }",
+                "2:39: 'wait' is not available inside 'with' or 'each'",
+            ),
+        ] {
+            assert_eq!(errors(&format!("{REFS}{body}")), [want], "{body}");
+        }
+        let valid = "fiber f for P { with P.t as t for P without D { t.P.x += P.x P.t = t } else { wait 1.0 } }";
         assert_eq!(errors(&format!("{REFS}{valid}")), [""; 0]);
     }
 }

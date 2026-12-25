@@ -307,7 +307,15 @@ impl Parser {
             let component = self.name()?;
             if self.eat(".") {
                 let field = self.field_name()?;
-                ExprKind::Field { component, field }
+                if self.eat(".") {
+                    ExprKind::BoundField {
+                        name: component,
+                        component: field,
+                        field: self.field_name()?,
+                    }
+                } else {
+                    ExprKind::Field { component, field }
+                }
             } else {
                 ExprKind::Local(component.text)
             }
@@ -403,11 +411,7 @@ impl Parser {
             self.expect("for")?;
             with.extend(self.names()?);
         }
-        let without = if self.eat("without") {
-            self.names()?
-        } else {
-            Vec::new()
-        };
+        let without = self.without()?;
         let body = self.block()?;
         Ok(Some(Rule {
             name,
@@ -416,6 +420,14 @@ impl Parser {
             without,
             body,
         }))
+    }
+
+    fn without(&mut self) -> Result<Vec<Name>, Diagnostic> {
+        if self.eat("without") {
+            self.names()
+        } else {
+            Ok(Vec::new())
+        }
     }
 
     fn names(&mut self) -> Result<Vec<Name>, Diagnostic> {
@@ -510,12 +522,33 @@ impl Parser {
             let condition = self.expr()?;
             let body = self.block()?;
             StmtKind::While { condition, body }
+        } else if self.eat("with") {
+            self.with()?
         } else if self.is("event") {
             return Err(Diagnostic::new(pos, "event fields are read-only"));
         } else {
             self.assignment()?
         };
         Ok(Stmt { kind, pos })
+    }
+
+    fn with(&mut self) -> Result<StmtKind, Diagnostic> {
+        let target = self.expr()?;
+        self.expect("as")?;
+        let name = self.name()?;
+        self.expect("for")?;
+        Ok(StmtKind::With {
+            target,
+            name,
+            with: self.names()?,
+            without: self.without()?,
+            then: self.block()?,
+            otherwise: if self.eat("else") {
+                self.block()?
+            } else {
+                Vec::new()
+            },
+        })
     }
 
     fn init(&mut self) -> Result<Init, Diagnostic> {
@@ -534,9 +567,15 @@ impl Parser {
     }
 
     fn assignment(&mut self) -> Result<StmtKind, Diagnostic> {
-        let component = self.name()?;
+        let mut on = None;
+        let mut component = self.name()?;
         self.expect(".")?;
-        let field = self.field_name()?;
+        let mut field = self.field_name()?;
+        if self.eat(".") {
+            on = Some(component);
+            component = field;
+            field = self.field_name()?;
+        }
         let op = if self.eat("+=") {
             Some(BinaryOp::Add)
         } else if self.eat("-=") {
@@ -551,6 +590,7 @@ impl Parser {
         };
         let value = self.expr()?;
         Ok(StmtKind::Assign {
+            on,
             component,
             field,
             op,
@@ -581,6 +621,11 @@ mod tests {
             ExprKind::SelfEntity => "self".into(),
             ExprKind::Local(name) => name.clone(),
             ExprKind::Field { component, field } => format!("{}.{}", component.text, field.text),
+            ExprKind::BoundField {
+                name,
+                component,
+                field,
+            } => format!("{}.{}.{}", name.text, component.text, field.text),
             ExprKind::EventField(field) => format!("event.{}", field.text),
             ExprKind::Has(name) => format!("(has {})", name.text),
             ExprKind::Convert(FieldType::Int, e) => format!("int({})", show(e)),
@@ -608,6 +653,7 @@ mod tests {
                 "((has Dead) or (event.amount > int(P.x)))",
             ),
             ("P.event", "P.event"),
+            ("a.P.x + self", "(a.P.x + self)"),
         ] {
             assert_eq!(show(&parse_expr(src).unwrap()), want, "{src}");
         }

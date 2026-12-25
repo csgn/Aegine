@@ -319,6 +319,16 @@ impl Body<'_> {
                         self.frame.at = *to;
                     }
                 }
+                Op::Bind {
+                    target,
+                    name,
+                    with,
+                    without,
+                    otherwise,
+                } => match self.entity_value(target)? {
+                    Some(e) if self.matches(e, with, without)? => self.bind(name, e),
+                    _ => self.frame.at = *otherwise,
+                },
                 Op::Jump(to) => self.frame.at = *to,
                 Op::KeepLocals(n) => self.frame.locals.truncate(*n),
                 Op::Wait(seconds) => {
@@ -333,6 +343,23 @@ impl Body<'_> {
         Ok(Outcome::Finished)
     }
 
+    /// Dead entities have no components, so they never match.
+    fn matches(&self, e: Entity, with: &[Name], without: &[Name]) -> Result<bool, Failure> {
+        for (names, want) in [(with, true), (without, false)] {
+            for name in names {
+                if self.world.has(e, component_id(self.world, name)?) != want {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    fn bind(&mut self, name: &str, e: Entity) {
+        let local = (name.to_owned(), Value::Entity(Some(e)));
+        self.frame.locals.push(local);
+    }
+
     fn stmt(&mut self, stmt: &Stmt) -> Result<(), Failure> {
         match &stmt.kind {
             StmtKind::Let { name, value } => {
@@ -340,23 +367,26 @@ impl Body<'_> {
                 self.frame.locals.push((name.text.clone(), value));
             }
             StmtKind::Assign {
+                on,
                 component,
                 field,
                 op,
                 value,
             } => {
+                let entity = on.as_ref().map_or(self.entity, |name| self.bound(name));
                 let mut value = self.eval(value)?;
                 if let Some(op) = op {
-                    let old = self.field(component, field)?;
+                    let old = self.field(entity, component, field)?;
                     value = binary(*op, old, value).map_err(|kind| (stmt.pos, kind))?;
                 }
                 let id = component_id(self.world, component)?;
                 self.world
-                    .set_field(self.entity, id, &field.text, value)
+                    .set_field(entity, id, &field.text, value)
                     .map_err(|e| (field.pos, RuntimeErrorKind::Ecs(e)))?;
             }
             StmtKind::If { .. }
             | StmtKind::While { .. }
+            | StmtKind::With { .. }
             | StmtKind::Wait(_)
             | StmtKind::WaitUntil(_) => unreachable!("lowered to other ops"),
             StmtKind::Emit {
@@ -434,10 +464,23 @@ impl Body<'_> {
         Ok((id, fields.collect::<Result<_, _>>()?))
     }
 
-    fn field(&self, component: &Name, field: &Name) -> Result<Value, Failure> {
+    fn local(&self, name: &str) -> &Value {
+        let local = self.frame.locals.iter().find(|(n, _)| n == name);
+        &local.expect("checked by compile").1
+    }
+
+    /// The entity a `with` or `each` calls `name`.
+    fn bound(&self, name: &Name) -> Entity {
+        match self.local(&name.text) {
+            Value::Entity(Some(e)) => *e,
+            other => unreachable!("'{}' is bound to {other:?}", name.text),
+        }
+    }
+
+    fn field(&self, e: Entity, component: &Name, field: &Name) -> Result<Value, Failure> {
         let id = component_id(self.world, component)?;
         self.world
-            .get_field(self.entity, id, &field.text)
+            .get_field(e, id, &field.text)
             .map_err(|e| (field.pos, RuntimeErrorKind::Ecs(e)))
     }
 
@@ -461,11 +504,13 @@ impl Body<'_> {
             ExprKind::Literal(v) => v.clone(),
             ExprKind::Dt => Value::Float(self.dt),
             ExprKind::SelfEntity => Value::Entity(Some(self.entity)),
-            ExprKind::Local(name) => {
-                let local = self.frame.locals.iter().find(|(n, _)| n == name);
-                local.expect("checked by compile").1.clone()
-            }
-            ExprKind::Field { component, field } => self.field(component, field)?,
+            ExprKind::Local(name) => self.local(name).clone(),
+            ExprKind::Field { component, field } => self.field(self.entity, component, field)?,
+            ExprKind::BoundField {
+                name,
+                component,
+                field,
+            } => self.field(self.bound(name), component, field)?,
             ExprKind::EventField(field) => {
                 let (schema, args) = self.event.expect("checked by compile");
                 args[field_index(schema, field)].clone()
