@@ -22,7 +22,7 @@ pub fn report(measurements: &[Measurement]) -> String {
 Times depend on the machine, so compare only reports from the same one. On a shared or cloud machine, even two runs of the same code can differ by a factor of two. \
 Allocation figures hardly vary.
 
-- **Median, p95, max:** time of one frame, or of one call for `core/dump` and `script/compile`.
+- **Median, p95, max:** time of one frame, or of one call for `core/dump`, `core/write` and `script/compile`.
 - **Budget:** share of a 60 Hz frame (16.67 ms) that the median uses.
 - **Allocations, Allocated:** per frame or call, including memory freed again.
 - **Peak:** the most memory in use at once.

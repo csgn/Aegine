@@ -202,6 +202,29 @@ fn write_json_follows_a_redefinition() {
     assert!(written(&w).contains(r#"{"b":5,"c":3}"#));
 }
 
+#[test]
+fn large_worlds_are_written_in_several_parts() {
+    struct Parts(Vec<Vec<u8>>);
+    impl Write for Parts {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.push(bytes.to_vec());
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut w = World::new();
+    for _ in 0..2_000 {
+        w.spawn();
+    }
+    let mut parts = Parts(Vec::new());
+    w.write_json(&mut parts).unwrap();
+    assert!(parts.0.iter().all(|p| p.len() < 10_000));
+    assert_eq!(parts.0.concat(), w.dump().to_string().into_bytes());
+}
+
 /// Takes a number of bytes and then fails.
 struct Full(usize);
 

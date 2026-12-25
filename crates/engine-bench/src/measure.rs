@@ -152,4 +152,13 @@ mod tests {
         let (waiting, waking) = (median(&waiting), median(&waking));
         assert!(waiting * 20 < waking, "{waiting:?} {waking:?}");
     }
+
+    #[test]
+    fn writing_the_world_takes_little_memory() {
+        let (dump, write) = (scenario("core/dump"), scenario("core/write"));
+        assert!(write.allocations < 100, "{}", write.allocations);
+        assert!(write.allocated < 1 << 20, "{}", write.allocated);
+        let (dump, write) = (dump.percentile(50), write.percentile(50));
+        assert!(write * 5 < dump, "{write:?} {dump:?}");
+    }
 }

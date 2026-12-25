@@ -30,6 +30,7 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario { name: "core/add-remove", what: "add a component to 10,000 entities, or remove it", setup: add_remove },
     Scenario { name: "core/spawn", what: "spawn and despawn 1,000 entities", setup: spawn_despawn },
     Scenario { name: "core/dump", what: "`World::dump` with 10,000 entities", setup: dump },
+    Scenario { name: "core/write", what: "the same entities with `World::write_json`", setup: write },
     Scenario { name: "script/rule", what: "the same movement as `core/typed`, as a rule", setup: rule },
     Scenario { name: "script/branches", what: "`let`, `if` and arithmetic for 10,000 entities", setup: branches },
     Scenario { name: "script/waiting", what: "10,000 fibers that only wait", setup: waiting },
@@ -180,6 +181,13 @@ fn dump() -> Work {
     let (w, ..) = moving();
     Work::Calls(Box::new(move || {
         std::hint::black_box(w.dump());
+    }))
+}
+
+fn write() -> Work {
+    let (w, ..) = moving();
+    Work::Calls(Box::new(move || {
+        w.write_json(&mut std::io::sink()).unwrap();
     }))
 }
 
