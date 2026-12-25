@@ -10,8 +10,6 @@ Measurements come from [docs/benchmarks.md](docs/benchmarks.md) and from Callgri
 - [ ] **Save and restore the progress of fibers,** so that a saved game continues where it was.
 - [ ] **Search by distance from any point,** such as the place of an event. For now, spawn an entity there.
 - [ ] **Remove a loaded script.** For now, load an empty one under the same name.
-- [ ] **Functions in scripts.** Rules that need the direction to another entity repeat the same three lines, as in the [sample game](examples/arena/arena.script).
-- [ ] **Random numbers in scripts.** For now, a script has to calculate them itself, as the sample game does.
 - [ ] **Refer to an entity that was just spawned.** For now, only the new entity can refer to its spawner.
 
 ## Known problems

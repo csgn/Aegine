@@ -3,7 +3,7 @@
 mod web;
 
 use engine_core::{Entity, Reflect, Schedule, World};
-use engine_script::{load, runtime_errors, RuntimeErrorKind};
+use engine_script::{load, runtime_errors, set_random_seed, RuntimeErrorKind};
 
 /// The rules of the game.
 pub const RULES: &str = include_str!("../arena.script");
@@ -52,7 +52,6 @@ pub struct Player {
 /// The first entity of a new game. The rules create everything else.
 #[derive(Reflect, Default)]
 pub struct Game {
-    pub seed: i64,
     pub score: i64,
     pub wave: i64,
     pub over: bool,
@@ -80,8 +79,7 @@ impl Arena {
         arena.load(script)?;
         let e = arena.world.spawn();
         arena.world.add(e, game).expect(NEW);
-        let state = arena.world.get_mut::<Game>(e).expect(NEW);
-        state.seed = seed.into();
+        set_random_seed(&mut arena.world, seed.into());
         Ok(arena)
     }
 

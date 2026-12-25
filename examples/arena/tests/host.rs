@@ -31,10 +31,7 @@ fn a_new_game_has_only_the_game_itself() {
     let arena = Arena::new(SETUP, 7).unwrap();
     assert_eq!(arena.world.entity_count(), 1);
     let game = arena.game().unwrap();
-    assert_eq!(
-        (game.seed, game.score, game.wave, game.over),
-        (7, 0, 0, false)
-    );
+    assert_eq!((game.score, game.wave, game.over), (0, 0, false));
     assert!(draw(&arena).is_empty());
 }
 
@@ -192,4 +189,17 @@ fn errors_use_plain_words() {
     }
     let errors = arena.errors();
     assert!(errors.contains("stopped: too many events"), "{errors}");
+}
+
+#[test]
+fn the_seed_decides_the_random_numbers() {
+    let place = |seed| {
+        let rule = "rule jump for Player, Position { Position.x = random(0.0, 1.0) }";
+        let mut arena = Arena::new(&format!("{SETUP} {rule}"), seed).unwrap();
+        arena.step(0.0, 0.0);
+        arena.step(0.0, 0.0);
+        draw(&arena)[1]
+    };
+    assert_eq!(place(1), place(1));
+    assert_ne!(place(1), place(2));
 }

@@ -5,7 +5,7 @@
 //   Body { kind, radius }       0 player, 1 to 3 enemies, 4 bullet, 5 gem, 6 spark
 //   Health { value, max }
 //   Player { move_x, move_y }   the direction from the keyboard
-//   Game { seed, score, wave, over }
+//   Game { score, wave, over }
 
 component Velocity { x = 0.0, y = 0.0 }
 component Walk { speed = 7.0 }
@@ -21,11 +21,15 @@ event collect { amount = 1 }
 event wave_done {}
 event lose {}
 
+function length(x: Float, y: Float) {
+    return sqrt(x * x + y * y)
+}
+
 // ---- The start ----
 
 // Runs once: the Game has no Waves only in the first frame.
 rule setup for Game without Waves {
-    add Waves { seed = Game.seed }
+    add Waves
     Game.wave = 1
     spawn {
         Player, Position, Body { kind = 0, radius = 0.6 },
@@ -51,7 +55,7 @@ fiber shoot for Gun, Position without Dead {
         nearest e for Enemy, Position by Position.x, Position.y within Gun.range {
             let dx = e.Position.x - Position.x
             let dy = e.Position.y - Position.y
-            let far = sqrt(dx * dx + dy * dy) + 0.001
+            let far = length(dx, dy) + 0.001
             spawn {
                 Bullet, Position { x = Position.x, y = Position.y },
                 Velocity { x = dx / far * 22.0, y = dy / far * 22.0 },
@@ -99,7 +103,7 @@ rule strike for Bullet, Position, Body {
         let dx = e.Position.x - Position.x
         let dy = e.Position.y - Position.y
         let reach = e.Body.radius + Body.radius
-        if dx * dx + dy * dy < reach * reach {
+        if length(dx, dy) < reach {
             emit hit { amount = Bullet.damage } to e
             despawn
         }
@@ -113,7 +117,7 @@ rule chase for Enemy, Position {
     nearest p for Player, Position without Dead by Position.x, Position.y {
         let dx = p.Position.x - Position.x
         let dy = p.Position.y - Position.y
-        let far = sqrt(dx * dx + dy * dy)
+        let far = length(dx, dy)
         if far > 0.5 {
             Position.x += dx / far * (Enemy.speed + Enemy.haste) * dt
             Position.y += dy / far * (Enemy.speed + Enemy.haste) * dt
@@ -126,7 +130,7 @@ rule spread for Enemy, Position, Body {
     nearest e for Enemy, Position, Body by Position.x, Position.y within 1.6 {
         let dx = Position.x - e.Position.x
         let dy = Position.y - e.Position.y
-        let far = sqrt(dx * dx + dy * dy) + 0.001
+        let far = length(dx, dy) + 0.001
         if far < Body.radius + e.Body.radius {
             Position.x += dx / far * 2.0 * dt
             Position.y += dy / far * 2.0 * dt
@@ -139,7 +143,7 @@ rule bite for Enemy, Position, Body {
         let dx = p.Position.x - Position.x
         let dy = p.Position.y - Position.y
         let reach = p.Body.radius + Body.radius
-        if dx * dx + dy * dy < reach * reach { emit bite to p }
+        if length(dx, dy) < reach { emit bite to p }
     }
 }
 
@@ -173,7 +177,7 @@ behavior Gem { worth = 1, pull = 14.0 } for Position {
         nearest p for Player, Position without Dead by Position.x, Position.y within 3.5 {
             let dx = p.Position.x - Position.x
             let dy = p.Position.y - Position.y
-            let far = sqrt(dx * dx + dy * dy)
+            let far = length(dx, dy)
             if far < 0.7 {
                 broadcast collect { amount = Gem.worth }
                 despawn
@@ -195,15 +199,20 @@ on collect for Game without Dead {
 
 // ---- Waves ----
 
-// "side" and "along" are new random numbers from 0 to 1 in every frame.
-behavior Waves { seed = 1, side = 0.0, along = 0.0, x = 0.0, y = 0.0, left = 0, alive = 0, haste = 0.0 } for Game {
-    rule roll {
-        Waves.seed = (Waves.seed * 1103515245 + 12345) % 2147483648
-        Waves.side = float(Waves.seed) / 2147483648.0
-        Waves.seed = (Waves.seed * 1103515245 + 12345) % 2147483648
-        Waves.along = float(Waves.seed) / 2147483648.0
-    }
+// The place of a new enemy, just outside one of the four walls. "along" is the
+// place along the wall, from -1 to 1.
+function edge_x(wall: Int, along: Float) {
+    if wall == 1 { return -21.0 }
+    if wall == 2 { return 21.0 }
+    return along * 20.0
+}
+function edge_y(wall: Int, along: Float) {
+    if wall == 3 { return -13.0 }
+    if wall == 4 { return 13.0 }
+    return along * 12.0
+}
 
+behavior Waves { left = 0, alive = 0 } for Game {
     rule count {
         Waves.alive = 0
         each e for Enemy { Waves.alive += 1 }
@@ -213,37 +222,27 @@ behavior Waves { seed = 1, side = 0.0, along = 0.0, x = 0.0, y = 0.0, left = 0, 
         while true {
             wait 1.0
             Waves.left = 3 + Game.wave * 3
-            Waves.haste = float(Game.wave) * 0.12
+            let haste = float(Game.wave) * 0.12
             while Waves.left > 0 {
-                // A place just outside one of the four walls.
-                if Waves.side < 0.25 {
-                    Waves.x = -21.0
-                    Waves.y = Waves.along * 24.0 - 12.0
-                } else if Waves.side < 0.5 {
-                    Waves.x = 21.0
-                    Waves.y = Waves.along * 24.0 - 12.0
-                } else if Waves.side < 0.75 {
-                    Waves.x = Waves.along * 40.0 - 20.0
-                    Waves.y = -13.0
-                } else {
-                    Waves.x = Waves.along * 40.0 - 20.0
-                    Waves.y = 13.0
-                }
+                let wall = random(1, 4)
+                let along = random(-1.0, 1.0)
+                let x = edge_x(wall, along)
+                let y = edge_y(wall, along)
                 if Game.wave >= 4 and Waves.left % 5 == 0 {
                     // Slow and tough
                     spawn {
-                        Enemy { speed = 1.6, haste = Waves.haste }, Position { x = Waves.x, y = Waves.y },
+                        Enemy { speed = 1.6, haste = haste }, Position { x = x, y = y },
                         Body { kind = 3, radius = 0.95 }, Health { value = 8, max = 8 }
                     }
                 } else if Game.wave >= 2 and Waves.left % 3 == 0 {
                     // Fast and weak
                     spawn {
-                        Enemy { speed = 4.0, haste = Waves.haste }, Position { x = Waves.x, y = Waves.y },
+                        Enemy { speed = 4.0, haste = haste }, Position { x = x, y = y },
                         Body { kind = 2, radius = 0.4 }, Health { value = 1, max = 1 }
                     }
                 } else {
                     spawn {
-                        Enemy { haste = Waves.haste }, Position { x = Waves.x, y = Waves.y },
+                        Enemy { haste = haste }, Position { x = x, y = y },
                         Body { kind = 1, radius = 0.55 }, Health { value = 2, max = 2 }
                     }
                 }
