@@ -3,8 +3,8 @@ mod common;
 use common::{id, spawn};
 use engine_core::{Entity, Event, Schedule, Value, World};
 use engine_script::{
-    compile, event_schemas, load, runtime_errors, script_name, script_names, FileError,
-    RuntimeErrorKind, ScriptFile,
+    compile, event_schemas, load, runtime_errors, script_name, script_names, waiting_scripts,
+    FileError, RuntimeErrorKind, ScriptFile,
 };
 
 const DT: f64 = 0.1;
@@ -622,7 +622,7 @@ fn scripts_have_names() {
     assert!(script_names(&w).is_empty());
     let first = compile("component A { x = 0 }", &mut w).unwrap();
     first.install(&mut s);
-    load("one", "", &mut w, &mut s).unwrap();
+    load("one", "// Nothing yet.", &mut w, &mut s).unwrap();
     let src = "rule fail for A { A.x = 1 / A.x }";
     load("two", src, &mut w, &mut s).unwrap();
     assert_eq!(script_names(&w), ["one", "two"]);
@@ -636,4 +636,21 @@ fn scripts_have_names() {
         panic!()
     };
     assert_eq!(script_name(&w, error.script), Some("two"));
+}
+
+#[test]
+fn only_scripts_that_run_are_listed() {
+    let (mut w, mut s) = (World::new(), Schedule::default());
+    load("a", "", &mut w, &mut s).unwrap();
+    load("b", "rule r for C {}", &mut w, &mut s).unwrap_err();
+    assert!(script_names(&w).is_empty());
+    assert_eq!(waiting_scripts(&w), ["b"]);
+    load("a", "component C {}", &mut w, &mut s).unwrap();
+    assert_eq!(script_names(&w), ["a", "b"]);
+    assert!(waiting_scripts(&w).is_empty());
+    load("b", "rule", &mut w, &mut s).unwrap_err();
+    assert_eq!(script_names(&w), ["a", "b"]);
+    assert_eq!(waiting_scripts(&w), ["b"]);
+    load("b", " ", &mut w, &mut s).unwrap();
+    assert_eq!(script_names(&w), ["a"]);
 }

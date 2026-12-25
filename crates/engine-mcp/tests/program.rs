@@ -168,6 +168,8 @@ fn reports_broken_and_missing_files() {
         assert!(errors[0].contains("b.script:1:12: "), "{errors:?}");
         assert!(errors[1].contains("c.script"), "{errors:?}");
     }
+    let world = p.call("describe", json!({}));
+    assert_eq!(world["scripts"], json!([a]));
     // Another file brings what the broken one needs.
     folder.write("a.script", "component A { x = 1 } component B { x = 1 }");
     assert_eq!(files(&mut p).as_array().unwrap().len(), 1);
@@ -206,7 +208,10 @@ fn refuses_unknown_options() {
 #[test]
 fn very_long_lines_are_refused() {
     let mut p = Program::start(&[], &[]);
-    let long = json!({"jsonrpc": "2.0", "id": 1, "method": "x".repeat(5 << 20)});
+    let method = "x".repeat((4 << 20) - 100);
+    let longest = json!({"jsonrpc": "2.0", "id": 1, "method": method});
+    assert_eq!(p.ask(longest)["error"]["code"], -32602);
+    let long = json!({"jsonrpc": "2.0", "id": 1, "method": "x".repeat(4 << 20)});
     let answer = p.ask(long);
     assert_eq!(answer["error"]["code"], -32600);
     assert_eq!(answer["id"], Json::Null);
@@ -214,5 +219,69 @@ fn very_long_lines_are_refused() {
     assert_eq!(p.receive()["error"]["code"], -32700);
     let ping = json!({"jsonrpc": "2.0", "id": 2, "method": "ping"});
     assert_eq!(p.ask(ping)["result"], json!({}));
+    assert_eq!(p.end(), Some(0));
+}
+
+#[test]
+fn files_keep_their_order_even_if_they_come_later() {
+    let folder = Folder::new("order");
+    let a = folder.write("a.script", "component A {}");
+    let b = folder.0.join("b.script");
+    let c = folder.write("c.script", "rule r for B {}");
+    let mut p = Program::start(&[], &[&a, &b, &c]);
+    let errors = p.call("errors", json!({}));
+    assert_eq!(errors["files"].as_array().unwrap().len(), 2);
+    folder.write("b.script", "component B {}");
+    assert_eq!(p.call("errors", json!({}))["files"], json!([]));
+    let world = p.call("describe", json!({}));
+    assert_eq!(world["scripts"], json!([a, b, c]));
+    assert_eq!(world["systems"], json!(["r"]));
+}
+
+#[test]
+fn a_broken_file_does_not_replace_the_version_of_the_client() {
+    let folder = Folder::new("client");
+    let a = folder.write("a.script", "component A {}");
+    let b = folder.write("b.script", "rule file for B {}");
+    let mut p = Program::start(&[], &[&a, &b]);
+    let systems = |p: &mut Program| p.call("describe", json!({}))["systems"].clone();
+    let source = "rule mine for A {}";
+    p.call("load_script", json!({"name": b, "source": source}));
+    assert_eq!(systems(&mut p), json!(["mine"]));
+    assert_eq!(p.call("errors", json!({}))["files"], json!([]));
+    folder.write("a.script", "component A {} component B {}");
+    assert_eq!(systems(&mut p), json!(["mine"]));
+    folder.write("b.script", "rule file_again for B {}");
+    assert_eq!(systems(&mut p), json!(["file_again"]));
+}
+
+#[test]
+fn errors_of_files_are_up_to_date_after_the_client_loads_a_script() {
+    let folder = Folder::new("current");
+    let a = folder.write("a.script", "component A {}");
+    let b = folder.write("b.script", "rule r for B, C {}");
+    let mut p = Program::start(&[], &[&a, &b]);
+    let error = |p: &mut Program| p.call("errors", json!({}))["files"][0].to_string();
+    assert!(error(&mut p).contains("'B'"));
+    let source = "component A {} component B {}";
+    p.call("load_script", json!({"name": a, "source": source}));
+    let now = error(&mut p);
+    assert!(!now.contains("'B'") && now.contains("'C'"), "{now}");
+}
+
+/// Many clients never read stderr, or close it.
+#[test]
+fn stderr_does_not_matter() {
+    let folder = Folder::new("stderr");
+    let rules = "rule r for Nothing {}\n".repeat(3000);
+    let a = folder.write("a.script", &rules);
+    let mut p = Program::start(&[], &[&a]);
+    // Not read, although all errors together do not fit into a pipe.
+    let errors = p.call("errors", json!({}));
+    let error = errors["files"][0].as_str().unwrap();
+    assert!(error.contains("a.script:1:"), "{error}");
+    drop(p.child.stderr.take());
+    folder.write("a.script", "rule");
+    p.call("describe", json!({}));
     assert_eq!(p.end(), Some(0));
 }

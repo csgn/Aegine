@@ -89,7 +89,10 @@ fn a_whole_session() {
     assert_eq!(got["dead"], json!([b]));
     assert_eq!(got["result"]["entities"].as_array().unwrap().len(), 1);
     let errors = c.call("errors", json!({}));
-    assert_eq!(errors, Ok(json!({"runtime": [], "files": []})));
+    assert_eq!(
+        errors,
+        Ok(json!({"runtime": [], "files": [], "omitted": 0}))
+    );
 }
 
 #[test]
@@ -131,6 +134,7 @@ fn query_pages_through_all_entities() {
         (json!({"limit": 0}), "limit"),
         (json!({"limit": 1001}), "limit"),
         (json!({"after": -1}), "after"),
+        (json!({"after": 1u64 << 32}), "after"),
         (json!({"with": "Health"}), "with"),
         (json!({"with": [1]}), "with"),
     ] {
@@ -152,6 +156,10 @@ fn long_answers_are_refused() {
         assert!(error.contains("fewer entities"), "{error}");
     }
     assert!(c.call("query", json!({"limit": 1})).is_ok());
+    let text = "x".repeat(300 * 1024);
+    let e = spawn(&mut c, json!({"Name": { "text": text }}));
+    let error = error(&mut c, "get", json!({"entities": [e]}));
+    assert!(error.contains("one entity"), "{error}");
 }
 
 #[test]
@@ -301,8 +309,11 @@ fn old_ids_do_not_reach_new_entities() {
     }
     let got = c.call("get", json!({"entities": [old]})).unwrap();
     assert_eq!(got, json!({"dead": [old], "result": {"entities": []}}));
-    let nobody = json!({"entities": []});
-    assert!(error(&mut c, "get", nobody).contains("entities"));
+    for n in [0, 1001] {
+        let entities = vec![new.clone(); n];
+        let error = error(&mut c, "get", json!({ "entities": entities }));
+        assert!(error.contains("1000"), "{error}");
+    }
 }
 
 #[test]
@@ -541,4 +552,171 @@ fn random_calls_do_not_panic() {
         }
     }
     assert!(done > 5_000, "{done}");
+}
+
+/// Keeps `value` at most as large as `max`. Does not show `secret`.
+#[derive(Default)]
+struct Bar {
+    max: i64,
+    value: i64,
+}
+
+impl Reflect for Bar {
+    fn schema() -> Schema {
+        let fields = ["max", "value", "secret"].map(|name| FieldDef {
+            name: name.into(),
+            default: Value::Int(0),
+        });
+        Schema {
+            name: "Bar".into(),
+            fields: fields.into(),
+        }
+    }
+
+    fn get(&self, field: &str) -> Option<Value> {
+        match field {
+            "max" => Some(Value::Int(self.max)),
+            "value" => Some(Value::Int(self.value)),
+            _ => None,
+        }
+    }
+
+    fn set(&mut self, field: &str, v: Value) -> Result<(), EcsError> {
+        let Value::Int(v) = v else {
+            return Err(EcsError::TypeMismatch);
+        };
+        match field {
+            "max" => self.max = v,
+            "value" => self.value = v,
+            _ => {}
+        }
+        self.value = self.value.min(self.max);
+        Ok(())
+    }
+}
+
+#[test]
+fn failed_calls_restore_fields_that_depend_on_others() {
+    let mut c = Client::new(Access::Control);
+    c.w.registry.register::<Bar>().unwrap();
+    c.w.registry.register::<Stubborn>().unwrap();
+    let e = spawn(&mut c, json!({"Bar": {"max": 100}, "Stubborn": {}}));
+    let set = |components: Json| json!({"entity": e, "components": components});
+    c.call("set", set(json!({"Bar": {"value": 80}}))).unwrap();
+    // A field that cannot be read can still be set.
+    c.call("set", set(json!({"Bar": {"secret": 1}}))).unwrap();
+    let before = c.w.dump();
+    let change = json!({"Bar": {"max": 10}, "Stubborn": {"value": -1}});
+    error(&mut c, "set", set(change));
+    assert_eq!(c.w.dump(), before);
+}
+
+#[test]
+fn steps_last_as_long_as_asked() {
+    let mut c = Client::new(Access::Control);
+    let source = "component Clock { time = 0.0 } rule run for Clock { Clock.time += dt }";
+    let script = json!({"name": "clock", "source": source});
+    c.call("load_script", script).unwrap();
+    let e = spawn(&mut c, json!({"Clock": {}}));
+    c.call("step", json!({"frames": 2, "dt": 0.25})).unwrap();
+    assert_eq!(components(&mut c, &e)["Clock"]["time"], 0.5);
+    c.call("step", json!({})).unwrap();
+    assert_eq!(components(&mut c, &e)["Clock"]["time"], 0.5 + 1.0 / 60.0);
+}
+
+#[test]
+fn many_or_long_errors_are_counted() {
+    let mut c = Client::new(Access::Control);
+    let rules = (0..1000).map(|i| format!("rule fail{i} for A {{ A.x = 1 / 0 }}\n"));
+    let long = format!("rule {} for A {{ A.x = 1 / 0 }}\n", "r".repeat(70_000));
+    let source = format!(
+        "component A {{ x = 0 }} {long} {}",
+        rules.collect::<String>()
+    );
+    let script = json!({"name": "s", "source": source});
+    c.call("load_script", script).unwrap();
+    spawn(&mut c, json!({"A": {}}));
+    let long_file = format!("ü{}", "e".repeat(100_000));
+    let files = ["one", &long_file, "three"].map(String::from);
+    c.server.set_file_errors(files.into());
+    for tool in ["step", "errors"] {
+        let answer = c.call(tool, json!({})).unwrap();
+        let field = if tool == "step" { "errors" } else { "runtime" };
+        let listed = answer[field].as_array().unwrap();
+        assert!(listed.len() > 100, "{}", listed.len());
+        assert_eq!(answer["omitted"], 1001 - listed.len(), "{tool}");
+        let first = listed[0]["rule"].as_str().unwrap();
+        assert!(first.starts_with("rrr") && first.len() < 1000);
+    }
+    let answer = c.call("errors", json!({})).unwrap();
+    let files = answer["files"].as_array().unwrap();
+    assert_eq!((&files[0], &files[2]), (&json!("one"), &json!("three")));
+    assert!(files[1].as_str().unwrap().starts_with("üeee"));
+}
+
+#[test]
+fn describe_leaves_out_fields_if_there_are_too_many() {
+    let mut c = Client::new(Access::Control);
+    let components = (0..4000).map(|i| format!("component C{i} {{ a = 1, b = 2 }}\n"));
+    let source = components.collect::<String>() + "event e { x = 1 }";
+    c.call("load_script", json!({"name": "s", "source": source}))
+        .unwrap();
+    let world = c.call("describe", json!({})).unwrap();
+    assert!(world["note"].as_str().unwrap().contains("names"));
+    assert_eq!(world["components"].as_array().unwrap().len(), 4000);
+    assert_eq!(world["components"][7], json!({"name": "C7"}));
+    let some = json!({"names": ["C7", "e"]});
+    let world = c.call("describe", some).unwrap();
+    assert_eq!(world["components"].as_array().unwrap().len(), 1);
+    assert_eq!(world["components"][0]["fields"][1]["name"], "b");
+    assert_eq!(world["events"][0]["fields"][0]["name"], "x");
+    assert!(world.get("note").is_none());
+    let error = error(&mut c, "describe", json!({"names": ["C7", "f"]}));
+    assert!(error.contains("'f'"), "{error}");
+}
+
+#[test]
+fn long_names_are_not_repeated() {
+    let mut c = game();
+    let e = spawn(&mut c, json!({"Health": {}}));
+    let long = "ü".repeat(500_000);
+    let source = format!("rule r for {long} {{}}");
+    for (tool, arguments) in [
+        ("describe", json!({ &long: 1 })),
+        ("describe", json!({ "names": [long] })),
+        ("query", json!({ "with": [long] })),
+        ("spawn", json!({"components": { &long: {} }})),
+        (
+            "set",
+            json!({"entity": e, "components": {"Health": { &long: 1 }}}),
+        ),
+        ("emit", json!({ "event": long })),
+        ("load_script", json!({"name": long, "source": ""})),
+        ("load_script", json!({"name": "x", "source": source})),
+    ] {
+        let error = error(&mut c, tool, arguments);
+        assert!(error.len() < 70_000, "{tool}: {}", error.len());
+    }
+    let answer = c.request("tools/call", json!({ "name": long }));
+    assert!(answer.to_string().len() < 5_000);
+    let answer = c.request(&long, json!({}));
+    assert!(answer.to_string().len() < 5_000);
+    let old = json!({"io.modelcontextprotocol/protocolVersion": long});
+    let request = json!({"jsonrpc": "2.0", "id": 1, "method": "ping", "params": {"_meta": old}});
+    let answer = c.send(&request.to_string()).unwrap();
+    assert_eq!(answer["error"]["code"], -32022);
+    assert!(answer.to_string().len() < 5_000);
+}
+
+#[test]
+fn a_new_script_with_errors_leaves_nothing_behind() {
+    let mut c = game();
+    let bad = json!({"name": "bad", "source": "rule r for Later {}"});
+    let error = error(&mut c, "load_script", bad);
+    assert!(!error.contains("previous version"), "{error}");
+    let later = json!({"name": "later", "source": "component Later {}"});
+    c.call("load_script", later).unwrap();
+    let world = c.call("describe", json!({})).unwrap();
+    assert_eq!(world["scripts"], json!(["game", "later"]));
+    assert_eq!(world["systems"], json!(["on hit"]));
 }

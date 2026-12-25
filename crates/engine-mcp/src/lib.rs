@@ -44,6 +44,12 @@ impl Server {
         self.tools.file_errors = errors;
     }
 
+    /// Whether `load_script` loaded a script since the last call of this function.
+    /// Other scripts may then no longer have errors.
+    pub fn take_loaded(&mut self) -> bool {
+        std::mem::take(&mut self.tools.loaded)
+    }
+
     /// Handles one message, without its line break. Returns the answer, also
     /// without one, or `None` if the message needs no answer. Call it between two
     /// frames, always with the same world and schedule.
@@ -126,5 +132,22 @@ fn read_line(input: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<Option<
         if end.is_some() {
             return Ok(Some(complete));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_lines_are_not_kept() {
+        let mut text = vec![b'x'; 3 * MAX_MESSAGE];
+        text.extend(b"\nnext");
+        let (mut input, mut line) = (io::BufReader::new(&text[..]), Vec::new());
+        assert_eq!(read_line(&mut input, &mut line).unwrap(), Some(false));
+        assert!(line.len() <= MAX_MESSAGE);
+        assert_eq!(read_line(&mut input, &mut line).unwrap(), Some(true));
+        assert_eq!(line, b"next");
+        assert_eq!(read_line(&mut input, &mut line).unwrap(), None);
     }
 }

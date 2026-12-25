@@ -45,8 +45,15 @@ pub(crate) struct Live {
 }
 
 impl Live {
-    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
-        self.scripts.iter().map(|s| s.name.as_str())
+    pub(crate) fn running(&self) -> impl Iterator<Item = &str> {
+        let empty = |s: &Rc<Source>| s.text.trim().is_empty();
+        let runs = move |s: &&LiveScript| s.running.as_ref().is_some_and(|s| !empty(s));
+        self.scripts.iter().filter(runs).map(|s| s.name.as_str())
+    }
+
+    pub(crate) fn waiting(&self) -> impl Iterator<Item = &str> {
+        let waits = |s: &&LiveScript| s.running.as_ref() != Some(&s.latest);
+        self.scripts.iter().filter(waits).map(|s| s.name.as_str())
     }
 
     pub(crate) fn name(&self, script: u32) -> Option<&str> {

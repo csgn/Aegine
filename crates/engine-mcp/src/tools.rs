@@ -1,16 +1,18 @@
 //! What clients can do with a world.
 
+use std::collections::BTreeSet;
 use std::io;
 use std::time::{Duration, Instant};
 
-use engine_core::{ComponentId, EcsError, Entity, Event, Schedule, Value, World};
+use engine_core::{ComponentId, EcsError, Entity, Event, Schedule, Schema, Value, World};
 use engine_script::{
-    event_schemas, load, runtime_errors, script_name, script_names, RuntimeError, MAX_ENTITIES,
-    MAX_PENDING_EVENTS,
+    event_schemas, load, runtime_errors, script_name, script_names, waiting_scripts, RuntimeError,
+    MAX_ENTITIES, MAX_PENDING_EVENTS,
 };
 use serde_json::{json, Map, Value as Json};
 
-use crate::{values, Access};
+use crate::values::{self, shorten, MAX_NAME};
+use crate::Access;
 
 struct Tool {
     name: &'static str,
@@ -31,8 +33,12 @@ const TOOLS: &[Tool] = &[
         access: Access::Read,
         description: "Lists the components and events with their fields, the loaded scripts, the \
             systems in the order they run, the number of entities, and how many frames and \
-            seconds have passed.",
-        arguments: || (json!({}), &[]),
+            seconds have passed. If there are too many components, it gives only their names: \
+            ask for the fields of some with `names`.",
+        arguments: || {
+            let names = names("Only these components and events");
+            (json!({ "names": names }), &[])
+        },
         run: describe,
     },
     Tool {
@@ -76,7 +82,8 @@ const TOOLS: &[Tool] = &[
         name: "errors",
         access: Access::Read,
         description: "Lists the errors that rules had while they ran, with the place in the \
-            script and how often each occurred, and the script files that could not be loaded.",
+            script and how often each occurred, and the script files that could not be loaded. \
+            `omitted` tells how many did not fit into the answer.",
         arguments: || (json!({}), &[]),
         run: errors,
     },
@@ -189,6 +196,12 @@ const MAX_ANSWER: usize = 256 * 1024;
 /// How much of an answer a list of errors can take, in bytes.
 const MAX_ERRORS: usize = 64 * 1024;
 
+/// How much of that the errors of one script file can take.
+const MAX_FILE_ERRORS: usize = 8 * 1024;
+
+/// How long the name of a script can be, in bytes. It is often a path.
+const MAX_SCRIPT_NAME: usize = 4 * 1024;
+
 fn names(description: &str) -> Json {
     json!({"type": "array", "items": {"type": "string"}, "description": description})
 }
@@ -221,6 +234,8 @@ pub(crate) struct Tools {
     /// How long one call of `step` may take. It always finishes a frame.
     time_limit: Duration,
     pub(crate) file_errors: Vec<String>,
+    /// Whether `load_script` succeeded since the host last asked.
+    pub(crate) loaded: bool,
 }
 
 /// One call of a tool.
@@ -240,6 +255,7 @@ impl Tools {
             time: 0.0,
             time_limit: Duration::from_secs(5),
             file_errors: Vec::new(),
+            loaded: false,
         }
     }
 
@@ -359,8 +375,9 @@ impl Call<'_> {
         let mut out = Limited(Vec::new());
         // Only `out` can fail.
         let written = self.world.write_entities(entities, &mut out);
-        written.map_err(|_| {
-            format!("the answer is longer than {MAX_ANSWER} bytes. Ask for fewer entities")
+        written.map_err(|_| match entities {
+            [_] => format!("this one entity takes more than {MAX_ANSWER} bytes"),
+            _ => format!("the answer is longer than {MAX_ANSWER} bytes. Ask for fewer entities"),
         })?;
         String::from_utf8(out.0).map_err(|e| e.to_string())
     }
@@ -389,59 +406,57 @@ type Init = (ComponentId, Vec<(usize, Value)>);
 /// Adds components that are missing and sets values. Changes nothing if that
 /// fails, which only components defined in Rust can cause.
 fn apply(world: &mut World, e: Entity, inits: Vec<Init>) -> Result<(), String> {
-    let mut added = Vec::new();
-    let mut replaced = Vec::new();
-    let change = || {
-        for (c, fields) in inits {
-            if !world.has(e, c) {
-                world.add(e, c)?;
-                added.push(c);
-            }
-            for (field, value) in fields {
-                let old = world.get_field_at(e, c, field)?;
-                world.set_field_at(e, c, field, value)?;
-                replaced.push((c, field, old));
+    let (old, new): (Vec<_>, Vec<_>) = inits.iter().map(|i| i.0).partition(|&c| world.has(e, c));
+    // All fields, because setting one can change others.
+    let mut before = Vec::new();
+    for c in old {
+        for field in 0..world.registry.schema(c).fields.len() {
+            if let Ok(value) = world.get_field_at(e, c, field) {
+                before.push((c, field, value));
             }
         }
-        Ok(())
-    };
-    let result: Result<(), EcsError> = change();
+    }
+    let result = change(world, e, inits);
     result.map_err(|error| {
-        for (c, field, old) in replaced.into_iter().rev() {
-            // The component had this value, so it takes it again.
-            let _ = world.set_field_at(e, c, field, old);
+        // Twice, because a component can refuse a value that does not fit the
+        // others yet.
+        for (c, field, value) in before.iter().chain(&before) {
+            let _ = world.set_field_at(e, *c, *field, value.clone());
         }
-        for c in added {
+        for c in new {
             let _ = world.remove(e, c);
         }
         format!("a component refused a value: {error}")
     })
 }
 
-/// As many items as fit into `MAX_ERRORS` bytes of JSON.
-fn first(items: impl Iterator<Item = Json>) -> Vec<Json> {
-    let mut size = 0;
+fn change(world: &mut World, e: Entity, inits: Vec<Init>) -> Result<(), EcsError> {
+    for (c, fields) in inits {
+        world.add(e, c)?;
+        for (field, value) in fields {
+            world.set_field_at(e, c, field, value)?;
+        }
+    }
+    Ok(())
+}
+
+/// As many items as fit into `MAX_ERRORS` bytes of JSON, and how many do not.
+fn first(items: impl ExactSizeIterator<Item = Json>) -> (Vec<Json>, usize) {
+    let (count, mut size) = (items.len(), 0);
     let fits = |item: &Json| {
         size += item.to_string().len();
         size <= MAX_ERRORS
     };
-    items.take_while(fits).collect()
+    let first: Vec<Json> = items.take_while(fits).collect();
+    let omitted = count - first.len();
+    (first, omitted)
 }
 
-/// Shortens `text` to at most `max` bytes.
-fn shorten(text: &mut String, max: usize) {
-    if text.len() > max {
-        let end = (0..=max).rev().find(|&i| text.is_char_boundary(i));
-        text.truncate(end.unwrap_or(0));
-        text.push_str("...");
-    }
-}
-
-fn runtime(world: &World) -> Vec<Json> {
+fn runtime(world: &World) -> (Vec<Json>, usize) {
     let error = |e: &RuntimeError| {
         json!({
-            "script": script_name(world, e.script),
-            "rule": e.rule,
+            "script": script_name(world, e.script).map(|n| shorten(n, MAX_NAME)),
+            "rule": shorten(&e.rule, MAX_NAME),
             "line": e.pos.line,
             "column": e.pos.column,
             "error": format!("{:?}", e.kind),
@@ -453,20 +468,46 @@ fn runtime(world: &World) -> Vec<Json> {
 }
 
 fn describe(call: &mut Call) -> Answer {
-    let components = call.world.registry.schemas().map(values::schema);
-    let components: Vec<Json> = components.collect();
-    let events = event_schemas(call.world);
-    let events: Vec<Json> = events.into_iter().map(values::schema).collect();
-    let answer = json!({
-        "frame": call.tools.frame,
-        "time": call.tools.time,
-        "entities": call.world.entity_count(),
-        "components": components,
-        "events": events,
-        "scripts": script_names(call.world),
-        "systems": call.schedule.names().collect::<Vec<_>>(),
-    });
-    Ok(answer.to_string())
+    let mut components: Vec<&Schema> = call.world.registry.schemas().collect();
+    let mut events = event_schemas(call.world);
+    if let Some(json) = call.arguments.get("names") {
+        let names = json.as_array().into_iter().flatten();
+        let names: Option<BTreeSet<&str>> = names.map(Json::as_str).collect();
+        let names = names.filter(|_| json.is_array());
+        let names = names.ok_or("'names' must be a list of names")?;
+        let all = || components.iter().chain(&events).map(|s| s.name.as_str());
+        let known: BTreeSet<&str> = all().collect();
+        if let Some(name) = names.difference(&known).next() {
+            return Err(values::unknown("component or event", name, all()));
+        }
+        components.retain(|s| names.contains(s.name.as_str()));
+        events.retain(|s| names.contains(s.name.as_str()));
+    }
+    let describe = |schema: fn(&Schema) -> Json| {
+        let list = |schemas: &[&Schema]| schemas.iter().map(|s| schema(s)).collect::<Json>();
+        json!({
+            "frame": call.tools.frame,
+            "time": call.tools.time,
+            "entities": call.world.entity_count(),
+            "components": list(&components),
+            "events": list(&events),
+            "scripts": script_names(call.world),
+            "systems": call.schedule.names().collect::<Vec<_>>(),
+        })
+    };
+    let answer = describe(values::schema).to_string();
+    if answer.len() <= MAX_ANSWER {
+        return Ok(answer);
+    }
+    let mut answer = describe(|schema| json!({ "name": schema.name }));
+    let note = "too long, so the fields are left out. Ask for those of some with `names`";
+    answer["note"] = json!(note);
+    let answer = answer.to_string();
+    if answer.len() <= MAX_ANSWER {
+        return Ok(answer);
+    }
+    let error = "even the names of all components, events, scripts and systems take more than";
+    Err(format!("{error} {MAX_ANSWER} bytes"))
 }
 
 fn query(call: &mut Call) -> Answer {
@@ -499,14 +540,21 @@ fn get(call: &mut Call) -> Answer {
     let entities: Vec<Entity> = entities.collect::<Result<_, _>>()?;
     let dead = entities.iter().filter(|&&e| !call.world.is_alive(e));
     let dead: Json = dead.map(|&e| values::entity(e)).collect();
-    let result = call.write(&entities)?;
+    let living: Vec<Entity> = entities
+        .iter()
+        .copied()
+        .filter(|&e| call.world.is_alive(e))
+        .collect();
+    let result = call.write(&living)?;
     Ok(format!(r#"{{"dead":{dead},"result":{result}}}"#))
 }
 
 fn errors(call: &mut Call) -> Answer {
-    let runtime = runtime(call.world);
-    let files = first(call.tools.file_errors.iter().map(|e| json!(e)));
-    Ok(json!({"runtime": runtime, "files": files}).to_string())
+    let (runtime, omitted) = runtime(call.world);
+    let files = call.tools.file_errors.iter();
+    let (files, more) = first(files.map(|e| json!(shorten(e, MAX_FILE_ERRORS))));
+    let answer = json!({"runtime": runtime, "files": files, "omitted": omitted + more});
+    Ok(answer.to_string())
 }
 
 fn spawn(call: &mut Call) -> Answer {
@@ -531,7 +579,7 @@ fn set(call: &mut Call) -> Answer {
 fn remove(call: &mut Call) -> Answer {
     let (e, components) = (call.entity("entity")?, call.listed("components")?);
     for (i, &c) in components.iter().enumerate() {
-        let name = &call.world.registry.schema(c).name;
+        let name = shorten(&call.world.registry.schema(c).name, MAX_NAME);
         if !call.world.has(e, c) {
             return Err(format!("the entity does not have '{name}'"));
         }
@@ -600,13 +648,15 @@ fn step(call: &mut Call) -> Answer {
             break;
         }
     }
+    let (errors, omitted) = runtime(call.world);
     let answer = json!({
         "frames": ran,
         "frame": call.tools.frame,
         "time": call.tools.time,
         "entities": call.world.entity_count(),
         "stopped": (ran < frames).then_some("time limit"),
-        "errors": runtime(call.world),
+        "errors": errors,
+        "omitted": omitted,
     });
     Ok(answer.to_string())
 }
@@ -616,18 +666,26 @@ fn load_script(call: &mut Call) -> Answer {
         call.text("name")?.to_owned(),
         call.text("source")?.to_owned(),
     );
-    if name.is_empty() {
-        return Err("'name' must not be empty".into());
+    if name.is_empty() || name.len() > MAX_SCRIPT_NAME {
+        return Err(format!("'name' must have 1 to {MAX_SCRIPT_NAME} bytes"));
     }
-    let loaded = load(&name, &source, call.world, call.schedule);
-    loaded.map_err(|errors| {
-        let lines: Vec<String> = errors.iter().map(ToString::to_string).collect();
-        let mut text = lines.join("\n");
-        shorten(&mut text, MAX_ERRORS);
-        text + "\nThe previous version keeps running. This one is tried again when another \
-            script is loaded."
-    })?;
-    Ok(json!({ "loaded": name }).to_string())
+    let scripts = script_names(call.world);
+    let known = scripts.contains(&name.as_str()) || waiting_scripts(call.world).contains(&&*name);
+    let Err(errors) = load(&name, &source, call.world, call.schedule) else {
+        call.tools.loaded = true;
+        return Ok(json!({ "loaded": name }).to_string());
+    };
+    let lines: Vec<String> = errors.iter().map(ToString::to_string).collect();
+    let text = shorten(&lines.join("\n"), MAX_ERRORS);
+    if known {
+        let rest = "The previous version keeps running. This one waits, and is tried again when \
+            another script is loaded.";
+        return Err(format!("{text}\n{rest}"));
+    }
+    // Otherwise it would wait too, and slow down later loads. An empty script
+    // always fits.
+    let _ = load(&name, "", call.world, call.schedule);
+    Err(format!("{text}\nThe script was not loaded."))
 }
 
 #[cfg(test)]
@@ -637,6 +695,7 @@ mod tests {
     #[test]
     fn steps_stop_after_a_while() {
         let mut tools = Tools::new(Access::Control);
+        assert_eq!(tools.time_limit, Duration::from_secs(5));
         tools.time_limit = Duration::ZERO;
         let (mut w, mut s) = (World::new(), Schedule::default());
         let mut step = |frames: i64| {
@@ -660,11 +719,10 @@ mod tests {
     #[test]
     fn lists_of_errors_are_shortened() {
         let long = json!("x".repeat(MAX_ERRORS / 4));
-        assert_eq!(first(std::iter::repeat_n(long, 10)).len(), 3);
-        let mut text = "aüb".to_owned();
-        shorten(&mut text, 2);
-        assert_eq!(text, "a...");
-        shorten(&mut text, 4);
-        assert_eq!(text, "a...");
+        let (listed, omitted) = first(std::iter::repeat_n(long, 10));
+        assert_eq!((listed.len(), omitted), (3, 7));
+        assert_eq!(shorten("aüb", 2), "a...");
+        assert_eq!(shorten("aüb", 3), "aü...");
+        assert_eq!(shorten("aüb", 4), "aüb");
     }
 }

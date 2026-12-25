@@ -3,7 +3,7 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::thread::sleep;
@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime};
 
 use engine_core::{Schedule, World};
 use engine_mcp::{serve, Access, Server};
-use engine_script::{FileError, ScriptFile};
+use engine_script::{load, waiting_scripts, FileError, ScriptFile};
 
 const USAGE: &str = "usage: aegine-mcp [--read-only] [SCRIPT...]";
 
@@ -22,12 +22,17 @@ fn main() -> ExitCode {
     let (access, mut files) = match options(std::env::args_os().skip(1)) {
         Ok(options) => options,
         Err(option) => {
-            eprintln!("unknown option '{option}'\n{USAGE}");
+            say(&format!("unknown option '{option}'\n{USAGE}"));
             return ExitCode::from(2);
         }
     };
     let (mut world, mut schedule) = (World::new(), Schedule::default());
     let mut server = Server::new(access);
+    for file in &files {
+        // Takes its place in the order, even if the file has errors or is missing.
+        let name = file.name();
+        load(&name, "", &mut world, &mut schedule).expect("an empty script fits");
+    }
     update(&mut files, &mut server, &mut world, &mut schedule);
     let served = serve(
         &mut server,
@@ -40,10 +45,18 @@ fn main() -> ExitCode {
     match served {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("aegine-mcp: {e}");
+            say(&format!("aegine-mcp: {e}"));
             ExitCode::FAILURE
         }
     }
+}
+
+/// Writes a last message to stderr. Only for the end of the program: a client that
+/// does not read stderr would stop the program sooner or later. Problems with
+/// scripts are in the tool `errors`.
+fn say(message: &str) {
+    // The client may have closed stderr.
+    let _ = writeln!(io::stderr(), "{message}");
 }
 
 /// Returns an unknown option as an error.
@@ -67,11 +80,17 @@ struct File {
     script: ScriptFile,
     /// The version that was loaded last, with or without errors.
     loaded: Option<Version>,
-    /// Why the current version does not run.
-    error: Option<String>,
+    problem: Option<Problem>,
 }
 
 type Version = (SystemTime, u64);
+
+/// Why the current version of a file does not run.
+enum Problem {
+    Unreadable(String),
+    /// It waits until other scripts have what it needs.
+    Errors(String),
+}
 
 impl File {
     fn new(path: PathBuf) -> File {
@@ -79,8 +98,13 @@ impl File {
             script: ScriptFile::new(&path),
             path,
             loaded: None,
-            error: None,
+            problem: None,
         }
+    }
+
+    /// The name of its script.
+    fn name(&self) -> String {
+        self.path.to_string_lossy().into_owned()
     }
 
     /// `None` while the file is missing.
@@ -93,32 +117,44 @@ impl File {
         self.version().is_some_and(|v| self.loaded != Some(v))
     }
 
+    fn has_errors(&self) -> bool {
+        matches!(self.problem, Some(Problem::Errors(_)))
+    }
+
+    /// Loads the same version again.
+    fn retry(&mut self, world: &mut World, schedule: &mut Schedule) -> bool {
+        self.script = ScriptFile::new(&self.path);
+        self.poll(world, schedule)
+    }
+
     /// Returns whether a version without errors was loaded.
     fn poll(&mut self, world: &mut World, schedule: &mut Schedule) -> bool {
-        if self.error.is_some() {
-            // Tries the same version again, as other scripts may now have what
-            // it needs.
+        if self.problem.is_some() && self.changed() || self.unreadable() {
+            // Reports a problem again even if it is the same as before.
             self.script = ScriptFile::new(&self.path);
         }
         let version = self.version();
-        let error = match self.script.poll(world, schedule) {
+        self.problem = match self.script.poll(world, schedule) {
             Ok(false) => return false,
             Ok(true) => None,
-            Err(e @ FileError::Io(_)) => Some(format!("{}: {e}", self.path.display())),
-            Err(e) => Some(e.to_string()),
+            Err(e @ FileError::Io(_)) => {
+                let error = format!("{}: {e}", self.path.display());
+                Some(Problem::Unreadable(error))
+            }
+            Err(e) => Some(Problem::Errors(e.to_string())),
         };
         self.loaded = version;
-        if let Some(error) = error.as_ref().filter(|_| error != self.error) {
-            eprintln!("{error}");
-        }
-        self.error = error;
-        self.error.is_none()
+        self.problem.is_none()
+    }
+
+    fn unreadable(&self) -> bool {
+        matches!(self.problem, Some(Problem::Unreadable(_)))
     }
 }
 
 /// Loads the files that changed.
 fn update(files: &mut [File], server: &mut Server, world: &mut World, schedule: &mut Schedule) {
-    let mut loaded = false;
+    let mut loaded = server.take_loaded();
     for file in &mut *files {
         loaded |= file.poll(world, schedule);
     }
@@ -129,9 +165,18 @@ fn update(files: &mut [File], server: &mut Server, world: &mut World, schedule: 
         }
     }
     if loaded {
-        for file in files.iter_mut().filter(|f| f.error.is_some()) {
-            file.poll(world, schedule);
+        let waiting: Vec<String> = waiting_scripts(world).into_iter().map(Into::into).collect();
+        for file in files.iter_mut().filter(|f| f.has_errors()) {
+            if waiting.contains(&file.name()) {
+                // Finds out which errors are left.
+                file.retry(world, schedule);
+            } else {
+                file.problem = None;
+            }
         }
     }
-    server.set_file_errors(files.iter().filter_map(|f| f.error.clone()).collect());
+    let errors = files.iter().filter_map(|f| match f.problem.as_ref()? {
+        Problem::Unreadable(error) | Problem::Errors(error) => Some(error.clone()),
+    });
+    server.set_file_errors(errors.collect());
 }

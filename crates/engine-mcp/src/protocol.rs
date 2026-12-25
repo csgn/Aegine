@@ -4,6 +4,7 @@
 use engine_core::{Schedule, World};
 use serde_json::{json, Map, Value as Json};
 
+use crate::values::shorten;
 use crate::Server;
 
 /// Requests of this version say so themselves and need no handshake.
@@ -39,9 +40,11 @@ pub(crate) struct Error {
 
 impl Error {
     fn new(code: i32, message: impl Into<String>) -> Error {
+        // It can contain names from the client, which can be very long.
+        let message = shorten(&message.into(), 1_000);
         Error {
             code,
-            message: message.into(),
+            message,
             data: None,
         }
     }
@@ -202,7 +205,7 @@ fn is_current(params: &Map<String, Json>) -> Result<bool, Error> {
     };
     if version != CURRENT {
         let mut error = Error::new(-32022, "unsupported protocol version");
-        error.data = Some(json!({"supported": versions(), "requested": version}));
+        error.data = Some(json!({"supported": versions(), "requested": shorten(version, 100)}));
         return Err(error);
     }
     let capabilities = meta.and_then(|m| m.get(CAPABILITIES_KEY));

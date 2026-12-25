@@ -88,7 +88,7 @@ pub(crate) fn read_fields(
     schema: &Schema,
     json: &Json,
 ) -> Result<Vec<(usize, Value)>, String> {
-    let component = &schema.name;
+    let component = shorten(&schema.name, MAX_NAME);
     let Some(fields) = json.as_object() else {
         let example = "an object with fields, for example {}";
         return Err(format!("the value of '{component}' must be {example}"));
@@ -99,6 +99,7 @@ pub(crate) fn read_fields(
             return Err(unknown(&format!("field of '{component}'"), name, names));
         };
         let value = read_value(world, json, schema.fields[index].default.ty());
+        let name = shorten(name, MAX_NAME);
         let value = value.map_err(|e| format!("{component}.{name}: {e}"))?;
         Ok((index, value))
     };
@@ -115,11 +116,27 @@ pub(crate) fn component(world: &World, name: &str) -> Result<ComponentId, String
 /// Says that `name` is wrong, and lists some names that are not.
 pub(crate) fn unknown<'a>(kind: &str, name: &str, valid: impl Iterator<Item = &'a str>) -> String {
     const LISTED: usize = 20;
-    let mut names: Vec<&str> = valid.take(LISTED + 1).collect();
+    let name = shorten(name, MAX_NAME);
+    let mut names: Vec<String> = valid
+        .take(LISTED + 1)
+        .map(|n| shorten(n, MAX_NAME))
+        .collect();
     let more = if names.len() > LISTED { ", ..." } else { "" };
     names.truncate(LISTED);
     if names.is_empty() {
         return format!("unknown {kind} '{name}'. There are none");
     }
     format!("unknown {kind} '{name}'. Valid: {}{more}", names.join(", "))
+}
+
+/// How much of a name to show in an error, in bytes.
+pub(crate) const MAX_NAME: usize = 200;
+
+/// Cuts off what exceeds about `max` bytes.
+pub(crate) fn shorten(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_owned();
+    }
+    let end = (0..=max).rev().find(|&i| text.is_char_boundary(i));
+    format!("{}...", &text[..end.unwrap_or(0)])
 }

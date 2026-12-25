@@ -79,10 +79,16 @@ pub fn script_name(world: &World, script: u32) -> Option<&str> {
     world.resource::<Compiled>()?.live.name(script)
 }
 
-/// The names of all scripts given to `load`, in the order they run.
+/// The names of the scripts from `load` that run and are not empty, in order.
 pub fn script_names(world: &World) -> Vec<&str> {
     let compiled = world.resource::<Compiled>();
-    compiled.map_or(Vec::new(), |c| c.live.names().collect())
+    compiled.map_or(Vec::new(), |c| c.live.running().collect())
+}
+
+/// The names of the scripts whose latest version has errors, so that it waits.
+pub fn waiting_scripts(world: &World) -> Vec<&str> {
+    let compiled = world.resource::<Compiled>();
+    compiled.map_or(Vec::new(), |c| c.live.waiting().collect())
 }
 
 /// What scripts brought into a world.
