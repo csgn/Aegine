@@ -2,6 +2,8 @@ use std::collections::BTreeMap;
 
 use crate::component::{ComponentId, Registry};
 use crate::entity::{Entities, Entity};
+use crate::event::{Event, Events};
+use crate::resource::Resources;
 use crate::storage::{Archetype, TypedColumn};
 use crate::value::{EcsError, Reflect, Value};
 
@@ -21,6 +23,8 @@ pub struct World {
     locations: Vec<Location>,
     archetypes: Vec<Archetype>,
     by_key: BTreeMap<Vec<ComponentId>, usize>,
+    resources: Resources,
+    events: Events,
 }
 
 impl Default for World {
@@ -41,6 +45,8 @@ impl World {
                 entities: Vec::new(),
             }],
             by_key: BTreeMap::from([(Vec::new(), EMPTY)]),
+            resources: Resources::default(),
+            events: Events::default(),
         }
     }
 
@@ -160,6 +166,34 @@ impl World {
             .downcast_mut::<TypedColumn<T>>()?
             .rows
             .get_mut(at.row)
+    }
+
+    /// Replaces any existing resource of the same type.
+    pub fn insert_resource<T: 'static>(&mut self, r: T) {
+        self.resources.insert(r);
+    }
+
+    pub fn resource<T: 'static>(&self) -> Option<&T> {
+        self.resources.get()
+    }
+
+    pub fn resource_mut<T: 'static>(&mut self) -> Option<&mut T> {
+        self.resources.get_mut()
+    }
+
+    /// Queues `e`; it becomes readable after the next `swap_events`.
+    pub fn emit(&mut self, e: Event) {
+        self.events.emit(e);
+    }
+
+    /// Events of the previous frame called `name`, in emission order.
+    pub fn events(&self, name: &str) -> Vec<&Event> {
+        self.events.named(name)
+    }
+
+    /// Starts a new frame of events. `Schedule::step` calls this.
+    pub fn swap_events(&mut self) {
+        self.events.swap();
     }
 
     fn locate(&self, e: Entity) -> Result<Location, EcsError> {
