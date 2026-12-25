@@ -119,3 +119,40 @@ fn token_soup_never_panics() {
     }
     assert!(ran > 5_000, "only {ran} scripts ran");
 }
+
+/// The Windows main thread has 1 MB, and debug builds use the most stack.
+#[test]
+fn deepest_scripts_fit_a_small_stack() {
+    let check = || {
+        let parens = |n| format!("A.n = {}1{}", "(".repeat(n), ")".repeat(n));
+        let mixed = |n| format!("A.n = {}1{}", "1 + (".repeat(n), ")".repeat(n));
+        let casts = |n| {
+            format!(
+                "A.n = {}1{}",
+                "int(float(".repeat(n / 2),
+                "))".repeat(n / 2)
+            )
+        };
+        let blocks = |n| format!("{}{}", "if true { ".repeat(n), "}".repeat(n));
+        let shapes: [&dyn Fn(usize) -> String; 4] = [&parens, &mixed, &casts, &blocks];
+        for shape in shapes {
+            let mut deepest = 0;
+            for depth in [30, 40, 50, 60, 5_000] {
+                let src = format!(
+                    "component A {{ n = 1 }} rule r for A {{ {} }}",
+                    shape(depth)
+                );
+                let (mut w, mut s) = (World::new(), Schedule::default());
+                if let Ok(program) = compile(&src, &mut w) {
+                    program.install(&mut s);
+                    spawn(&mut w, &["A"]);
+                    s.step(&mut w, 0.1);
+                    deepest = depth;
+                }
+            }
+            assert!((30..5_000).contains(&deepest), "{deepest}");
+        }
+    };
+    let thread = std::thread::Builder::new().stack_size(1 << 20);
+    thread.spawn(check).unwrap().join().unwrap();
+}

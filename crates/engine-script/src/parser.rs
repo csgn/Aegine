@@ -183,18 +183,18 @@ impl Parser {
         self.nested(|p| p.binary(0))
     }
 
-    fn binary(&mut self, level: usize) -> Result<Measured, Diagnostic> {
-        let Some(operators) = OPERATORS.get(level) else {
-            return self.unary();
-        };
-        if level == COMPARISON && self.is("not") {
+    /// Parses operators of `min_level` and tighter. One call covers all levels
+    /// to keep recursion, and so stack use, low.
+    fn binary(&mut self, min_level: usize) -> Result<Measured, Diagnostic> {
+        let mut left = if min_level <= COMPARISON && self.is("not") {
             let pos = self.pos();
             self.advance();
             let operand = self.nested(|p| p.binary(COMPARISON))?;
-            return self.unary_node(UnaryOp::Not, operand, pos);
-        }
-        let mut left = self.binary(level + 1)?;
-        while let Some(&(_, op)) = operators.iter().find(|(text, _)| self.is(text)) {
+            self.unary_node(UnaryOp::Not, operand, pos)?
+        } else {
+            self.unary()?
+        };
+        while let Some((level, op)) = self.operator().filter(|(level, _)| *level >= min_level) {
             let pos = self.pos();
             self.advance();
             let right = self.binary(level + 1)?;
@@ -202,7 +202,7 @@ impl Parser {
             self.check_depth(height)?;
             let kind = ExprKind::Binary(op, Box::new(left.0), Box::new(right.0));
             left = (Expr { kind, pos }, height);
-            if level == COMPARISON && operators.iter().any(|(text, _)| self.is(text)) {
+            if level == COMPARISON && self.operator().is_some_and(|(l, _)| l == COMPARISON) {
                 return Err(Diagnostic::new(
                     self.pos(),
                     "comparisons cannot be chained; use 'and'",
@@ -210,6 +210,14 @@ impl Parser {
             }
         }
         Ok(left)
+    }
+
+    /// The binary operator at the current token, with its level.
+    fn operator(&self) -> Option<(usize, BinaryOp)> {
+        let levels = OPERATORS.iter().enumerate();
+        let mut all = levels.flat_map(|(level, ops)| ops.iter().map(move |op| (level, op)));
+        let (level, &(_, op)) = all.find(|(_, (text, _))| self.is(text))?;
+        Some((level, op))
     }
 
     fn unary_node(&self, op: UnaryOp, operand: Measured, pos: Pos) -> Result<Measured, Diagnostic> {
