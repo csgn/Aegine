@@ -164,7 +164,7 @@ rule fire for Turret {
 | `with x as t for A { } else { }` | Runs the block if `x` is alive and matches, and otherwise the `else` block |
 | `emit hit to x` | Sends the event only to `x`. Nothing is sent if `x` is `none` |
 
-Inside the block, `t.Health.value` reads or writes a field of the other entity. Only components in the block's `for` list can be used, so the access cannot fail.
+Inside the block, `t.Health.value` reads or writes a field of the other entity. Only components in the block's `for` list can be used, so the entity is certain to have them.
 
 - **A reference can outlive its entity.** It never moves on to a new entity in the same slot. `with` then takes the `else` path, so a dead target is not an error.
 - **`wait` is not allowed inside `with` or `each`,** because the other entity could die during the wait.
@@ -219,9 +219,9 @@ These limits apply to scripts only. Going over one is reported as a runtime erro
 
 | Limit | Value | Applies to |
 |---|---|---|
-| `MAX_STEPS` | 10,000 | One run of a body, up to its next `wait` |
-| `MAX_FRAME_STEPS` | 2,000,000 | One rule in one frame |
-| `MAX_FRAME_COMMANDS` | 1,000,000 | Changes queued by one rule in one frame |
+| `MAX_STEPS` | 10,000 | One run of a body, up to its next `wait`. Each entity that an `each` visits starts the count again |
+| `MAX_FRAME_STEPS` | 2,000,000 | One rule in one frame. After that the remaining entities wait for the next frame, but a body that has started may finish |
+| `MAX_FRAME_COMMANDS` | 1,000,000 | Changes and events queued by one rule in one frame. Fields count, and long strings count as more |
 | `MAX_PENDING_EVENTS` | 10,000 | Events waiting for the next frame |
 | `MAX_ENTITIES` | 100,000 | Living entities, when a script spawns |
 

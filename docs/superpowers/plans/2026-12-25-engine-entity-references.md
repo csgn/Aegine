@@ -102,7 +102,8 @@ stmt     = ...
 - `with E as t`: `E` yaşıyor ve filtreye uyuyorsa blok, değilse varsa `else` çalışır. `else` içinde ad görünmez. `with self as me for Shield { ... }` isteğe bağlı bileşene güvenli erişimdir.
 - `each`: filtreye uyan nesneleri kimlik sırasıyla dolaşır. Gövdenin nesnesi de uyuyorsa dahildir. Dolaşılan küme sistem boyunca sabittir; alan yazımları anında görünür.
 - `emit ... to E`: olay yalnız `E`'ye ulaşır (`Event::source = E`). `E` `none` ise hiçbir olay gönderilmez; herkese yayılmaz. `E` ölmüşse olay teslimde düşer. Alan ifadeleri her durumda değerlendirilir.
-- `each`, bir öğe verdiğinde `MAX_STEPS` sayacı sıfırlanır: sonlu dolaşım bu sınıra takılmaz. Aynı anda `MAX_FRAME_STEPS` denetlenir; aşılmışsa gövde `each` konumunda `TooManyFrameSteps` ile durur.
+- `each`, bir öğe verdiğinde `MAX_STEPS` sayacı sıfırlanır: sonlu dolaşım bu sınıra takılmaz. Aynı anda gövdenin kendi işlem sayısı `MAX_FRAME_STEPS` ile denetlenir; aşmışsa gövde `each` konumunda `TooManyFrameSteps` ile durur. Diğer nesnelerin harcadığı işlemler sayılmaz: başlamış bir gövde bitirilir, böylece yoğun bir kare suçsuz bir fiber'ı sonlandırmaz.
+- Olaylar ve bileşen varsayılanları da `MAX_FRAME_COMMANDS` hesabına girer; uzun dizeler daha çok sayılır.
 - Bir `each`'in eşleşen kümesi sistem başına bir kez sorgulanır ve nesneler arasında paylaşılır.
 
 ### Rust ve JSON karşılığı

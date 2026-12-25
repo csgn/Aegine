@@ -1,0 +1,44 @@
+# Changelog
+
+Notable changes to Aegine, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Add new entries under "Unreleased", and move them to a version when it is released.
+
+## Unreleased
+
+### Added
+
+**Engine core**
+
+- Entities with generations, so an old id never refers to a new entity.
+- Components stored by archetype, defined in Rust with `#[derive(Reflect)]` or at run time.
+- Resources, events that last one frame, queued commands and a fixed-step schedule.
+- `World::dump`, which returns every entity as JSON.
+- Entity references as field values (`Value::Entity`, `Option<Entity>` in Rust).
+- `Commands::apply_with`, which reports failed commands instead of panicking.
+- `Schedule::step_with`, which reports when each system is done, for example to time it.
+
+**Scripting language**
+
+- Components, events, `rule` and `on`, with types inferred from default values.
+- Error messages with line and column. The checker reports all errors at once.
+- `fiber`, `wait`, `wait until` and `while` for actions that take several frames.
+- `spawn`, and `add` with field values.
+- `behavior`, which groups a component with its rules.
+- `none`, `self`, `with`, `each` and `emit ... to` for working with other entities.
+- Limits on steps, queued changes, events and entities, reported through `runtime_errors`.
+
+**Tools and documentation**
+
+- `engine-bench`, which reports time, memory use and the slowest systems.
+- README, architecture overview, changelog and to-do list.
+
+### Changed
+
+- `none`, `self`, `with`, `as`, `each` and `to` are now reserved words. Scripts that use them as names for components, events, rules or locals no longer compile.
+
+### Fixed
+
+- A script could stall the host with many events and entities, or with long expressions.
+- A script could exhaust memory with `add` in an endless loop, or with long strings in events and default values.
+- A script could cause a panic by adding a Rust component with a value it refuses.
+- A frame that took too long could end a fiber for good.
+- Archetypes that no entity uses are now freed.
