@@ -7,3 +7,7 @@ edition = "2021"
 engine-core = { path = "../engine-core" }
 engine-script = { path = "../engine-script" }
 serde_json = "1"
+
+[[bin]]
+name = "aegine-mcp"
+path = "src/main.rs"

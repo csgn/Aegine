@@ -4,9 +4,16 @@ mod protocol;
 mod tools;
 mod values;
 
-use engine_core::{Schedule, World};
+use std::io::{self, BufRead, ErrorKind, Write};
 
+use engine_core::{Schedule, World};
+use serde_json::Value as Json;
+
+use protocol::Error;
 use tools::Tools;
+
+/// How long a message can be, in bytes.
+const MAX_MESSAGE: usize = 4 << 20;
 
 /// What clients may do.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -55,5 +62,69 @@ impl Server {
             Ok(result) => protocol::accept(&request.id, result),
             Err(error) => protocol::refuse(&request.id, error),
         })
+    }
+}
+
+/// Answers every line of `input` until it ends. Calls `before` ahead of each one,
+/// for example to load changed scripts.
+pub fn serve(
+    server: &mut Server,
+    world: &mut World,
+    schedule: &mut Schedule,
+    mut input: impl BufRead,
+    mut output: impl Write,
+    mut before: impl FnMut(&mut Server, &mut World, &mut Schedule),
+) -> io::Result<()> {
+    let mut line = Vec::new();
+    while let Some(complete) = read_line(&mut input, &mut line)? {
+        let refuse = |error| Some(protocol::refuse(&Json::Null, error));
+        let answer = match std::str::from_utf8(&line) {
+            _ if !complete => {
+                let error = format!("the message is longer than {MAX_MESSAGE} bytes");
+                refuse(Error::not_a_request(error))
+            }
+            Err(_) => refuse(Error::unreadable("the message is not UTF-8")),
+            Ok(message) if message.trim().is_empty() => continue,
+            Ok(message) => {
+                before(server, world, schedule);
+                server.handle(message, world, schedule)
+            }
+        };
+        if let Some(answer) = answer {
+            output.write_all(answer.as_bytes())?;
+            output.write_all(b"\n")?;
+            output.flush()?;
+        }
+    }
+    Ok(())
+}
+
+/// Reads a line into `line`, without its line break. Returns whether all of it
+/// fits into `MAX_MESSAGE` bytes, or `None` at the end of the input. The rest of
+/// a longer line is skipped.
+fn read_line(input: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<Option<bool>> {
+    line.clear();
+    let (mut started, mut complete) = (false, true);
+    loop {
+        let bytes = match input.fill_buf() {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        if bytes.is_empty() {
+            return Ok(started.then_some(complete));
+        }
+        started = true;
+        let end = bytes.iter().position(|&b| b == b'\n');
+        let part = &bytes[..end.unwrap_or(bytes.len())];
+        complete &= line.len() + part.len() <= MAX_MESSAGE;
+        if complete {
+            line.extend(part);
+        }
+        let used = part.len() + usize::from(end.is_some());
+        input.consume(used);
+        if end.is_some() {
+            return Ok(Some(complete));
+        }
     }
 }
