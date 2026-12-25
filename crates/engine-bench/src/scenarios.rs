@@ -32,6 +32,7 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario { name: "core/dump", what: "`World::dump` with 10,000 entities", setup: dump },
     Scenario { name: "core/write", what: "the same entities with `World::write_json`", setup: write },
     Scenario { name: "script/rule", what: "the same movement as `core/typed`, as a rule", setup: rule },
+    Scenario { name: "script/function", what: "the same movement, calculated by a function", setup: function },
     Scenario { name: "script/branches", what: "`let`, `if` and arithmetic for 10,000 entities", setup: branches },
     Scenario { name: "script/waiting", what: "10,000 fibers that only wait", setup: waiting },
     Scenario { name: "script/waking", what: "10,000 fibers that continue every frame", setup: waking },
@@ -194,6 +195,14 @@ fn write() -> Work {
 fn rule() -> Work {
     let (mut w, ..) = moving();
     let src = "rule move for Position, Velocity { Position.x += Velocity.x * dt }";
+    let s = install(src, &mut w);
+    Work::Frames(w.into(), s)
+}
+
+fn function() -> Work {
+    let (mut w, ..) = moving();
+    let src = "function moved(x: Float, speed: Float, time: Float) { return x + speed * time }
+        rule move for Position, Velocity { Position.x = moved(Position.x, Velocity.x, dt) }";
     let s = install(src, &mut w);
     Work::Frames(w.into(), s)
 }

@@ -148,6 +148,66 @@ fn fibers_start_again_if_a_field_they_use_changes_its_type() {
 }
 
 #[test]
+fn fibers_go_on_with_an_edited_function() {
+    let src = |result| {
+        format!(
+            "component A {{ n = 0, starts = 0 }}
+             function plus(n: Int) {{ return n + 0 }}
+             function f(n: Int) {{ return {result} }}
+             fiber r for A {{ A.starts += 1 let old = f(1) wait 0.25 A.n = old * 100 + f(1) }}"
+        )
+    };
+    let mut g = Game::new(&[("a", &src("n"))]);
+    let e = spawn(&mut g.w, &["A"]);
+    g.steps(2);
+    assert_eq!(g.load("a", &src("plus(n) + 6")), [""; 0]);
+    g.steps(2);
+    assert_eq!(g.get(e, "A.starts"), Value::Int(1));
+    assert_eq!(g.get(e, "A.n"), Value::Int(107));
+}
+
+#[test]
+fn fibers_start_again_if_a_function_changes_its_type() {
+    // "f" gets its type from "g".
+    let src = |n| {
+        format!(
+            "component A {{ x = 0 }} component Done {{}}
+             function g() {{ return {n} }} function f() {{ return g() }}
+             fiber r for A {{ let old = f() wait 0.25 if old == f() {{ add Done }} }}
+             fiber other for A {{ A.x += 1 wait 100.0 }}"
+        )
+    };
+    let mut g = Game::new(&[("a", &src("1"))]);
+    let e = spawn(&mut g.w, &["A"]);
+    g.steps(2);
+    assert_eq!(g.load("a", &src("1.0")), [""; 0]);
+    g.steps(5);
+    assert!(
+        runtime_errors(&g.w).is_empty(),
+        "{:?}",
+        runtime_errors(&g.w)
+    );
+    assert!(g.w.has(e, id(&g.w, "Done")));
+    assert_eq!(g.get(e, "A.x"), Value::Int(1));
+}
+
+#[test]
+fn functions_belong_to_their_script() {
+    let a = "component A { n = 0, m = 0 } function f() { return 1 } rule a for A { A.n = f() }";
+    let b = "function f() { return 2 } rule b for A { A.m = f() }";
+    let mut g = Game::new(&[("a", a), ("b", b)]);
+    let e = spawn(&mut g.w, &["A"]);
+    g.steps(1);
+    assert_eq!(g.get(e, "A.n"), Value::Int(1));
+    assert_eq!(g.get(e, "A.m"), Value::Int(2));
+    let unknown = "b:1:22: unknown function 'f'";
+    assert_eq!(g.load("b", "rule b for A { A.m = f() }"), [unknown]);
+    g.w.set_field(e, id(&g.w, "A"), "m", Value::Int(0)).unwrap();
+    g.steps(1);
+    assert_eq!(g.get(e, "A.m"), Value::Int(2));
+}
+
+#[test]
 fn scripts_keep_their_place_in_the_order() {
     let mut g = Game::new(&[
         ("a", "component A {} rule a for A {}"),

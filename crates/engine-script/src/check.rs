@@ -26,25 +26,23 @@ pub(crate) fn registered(registry: &Registry) -> Components {
 /// Checks names and types against the script itself and the `known` components.
 /// Returns every error, in source order.
 pub(crate) fn check(script: &Script, known: &Components) -> Vec<Diagnostic> {
-    let mut checker = Checker {
-        known,
-        components: BTreeMap::new(),
-        events: BTreeMap::new(),
-        functions: BTreeMap::new(),
-        function: None,
-        effort: Effort::default(),
-        with: Vec::new(),
-        event: None,
-        in_fiber: false,
-        locals: Vec::new(),
-        errors: Vec::new(),
-    };
+    let mut checker = Checker::new(known);
     checker.script(script);
     let mut errors = checker.errors;
     errors.sort_by_key(|e| (e.pos.line, e.pos.column));
     // Every rule of a behavior repeats the errors in the behavior's filter.
     errors.dedup();
     errors
+}
+
+/// The type that each function of a checked script returns.
+pub(crate) fn function_results(script: &Script) -> BTreeMap<&str, FieldType> {
+    static NONE: Components = Components::new();
+    let mut checker = Checker::new(&NONE);
+    checker.declared_functions(script);
+    let functions = checker.functions.into_iter();
+    let results = functions.map(|(name, f)| Some((name, f?.result?)));
+    results.flatten().collect()
 }
 
 struct Checker<'a> {
@@ -106,6 +104,22 @@ struct Local<'a> {
 }
 
 impl<'a> Checker<'a> {
+    fn new(known: &'a Components) -> Self {
+        Checker {
+            known,
+            components: BTreeMap::new(),
+            events: BTreeMap::new(),
+            functions: BTreeMap::new(),
+            function: None,
+            effort: Effort::default(),
+            with: Vec::new(),
+            event: None,
+            in_fiber: false,
+            locals: Vec::new(),
+            errors: Vec::new(),
+        }
+    }
+
     fn error(&mut self, pos: Pos, message: String) {
         self.errors.push(Diagnostic::new(pos, message));
     }

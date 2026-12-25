@@ -315,7 +315,7 @@ flowchart LR
 | A new field, or one with another type | Gets the default |
 | A removed field | Is lost |
 | A component that is no longer declared | Stays on its entities, unused, until a script declares it again |
-| A fiber that was not edited | Goes on where it was, unless a field of a component it uses changed its type |
+| A fiber that was not edited | Goes on where it was, unless a field of a component it uses changed its type, or a function it calls now returns another type. An edited function applies from its next call |
 | An edited fiber, or one that failed | Starts again |
 | An `on end` rule with the same components in the same order | Still runs for entities that just stopped matching, with its new body |
 | Events that wait for the next frame | Are delivered, with fields matched by name |

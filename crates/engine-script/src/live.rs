@@ -5,10 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::rc::Rc;
 
-use engine_core::{ComponentId, FieldDef, Schedule, Value, World};
+use engine_core::{ComponentId, FieldDef, FieldType, Schedule, Value, World};
 
 use crate::ast::{Name, Rule, Script, Trigger};
-use crate::check::{field_types, registered};
+use crate::check::{field_types, function_results, registered};
 use crate::code::{lower_functions, Events, Names};
 use crate::diagnostic::Diagnostic;
 use crate::fiber::Progress;
@@ -139,6 +139,8 @@ enum RuleKey {
         /// The name and the filter, which a behavior adds to.
         names: Vec<String>,
         tokens: Vec<TokenKind>,
+        /// The types of the functions it calls. A local can hold their values.
+        results: BTreeMap<String, FieldType>,
     },
     /// An `on end` rule takes over what waits for one with the same filter.
     End {
@@ -148,8 +150,9 @@ enum RuleKey {
 }
 
 impl RuleKey {
-    /// `None` for rules that remember nothing.
-    fn new(rule: &Rule) -> Option<RuleKey> {
+    /// `functions` are those of the script, with the types they return. `None`
+    /// for rules that remember nothing.
+    fn new(rule: &Rule, functions: &BTreeMap<&str, FieldType>) -> Option<RuleKey> {
         let texts = |names: &[Name]| names.iter().map(|n| n.text.clone()).collect();
         match rule.trigger {
             Trigger::Frame | Trigger::Event(_) => None,
@@ -157,7 +160,19 @@ impl RuleKey {
                 let mut names: Vec<String> = texts(&rule.with);
                 names.push(rule.name.text.clone());
                 let tokens = rule.tokens.clone();
-                Some(RuleKey::Fiber { names, tokens })
+                let called = |pair: &[TokenKind]| match pair {
+                    [TokenKind::Ident(name), TokenKind::Symbol("(")] => {
+                        let result = functions.get(name.as_str())?;
+                        Some((name.clone(), *result))
+                    }
+                    _ => None,
+                };
+                let results = tokens.windows(2).filter_map(called).collect();
+                Some(RuleKey::Fiber {
+                    names,
+                    tokens,
+                    results,
+                })
             }
             Trigger::End => Some(RuleKey::End {
                 with: texts(&rule.with),
@@ -466,6 +481,7 @@ impl Compiled {
             let mut old = std::mem::take(&mut live.rules);
             let mut systems = Vec::new();
             let functions = lower_functions(&script.functions);
+            let results = function_results(script);
             for rule in &script.rules {
                 let names = Names {
                     functions: &functions,
@@ -475,7 +491,7 @@ impl Compiled {
                 };
                 let system = RuleSystem::new(live.index, rule, &names);
                 let mut progress = Rc::default();
-                if let Some(key) = RuleKey::new(rule) {
+                if let Some(key) = RuleKey::new(rule, &results) {
                     let same = |r: &LiveRule| r.key == key && r.used.is_disjoint(&retyped);
                     if let Some(i) = old.iter().position(same) {
                         progress = old.remove(i).progress;
