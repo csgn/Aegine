@@ -9,7 +9,7 @@ use engine_core::{ComponentId, FieldDef, Schedule, Value, World};
 
 use crate::ast::{Name, Rule, Script, Trigger};
 use crate::check::{field_types, registered};
-use crate::code::{Events, Names};
+use crate::code::{lower_functions, Events, Names};
 use crate::diagnostic::Diagnostic;
 use crate::fiber::Progress;
 use crate::lexer::TokenKind;
@@ -465,8 +465,10 @@ impl Compiled {
             let own_events = events_of(script);
             let mut old = std::mem::take(&mut live.rules);
             let mut systems = Vec::new();
+            let functions = lower_functions(&script.functions);
             for rule in &script.rules {
                 let names = Names {
+                    functions: &functions,
                     registry: &world.registry,
                     events: &own_events,
                     used: RefCell::default(),

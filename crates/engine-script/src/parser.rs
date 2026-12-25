@@ -5,10 +5,10 @@ use crate::diagnostic::{Diagnostic, Pos};
 use crate::lexer::{lex, Token, TokenKind};
 
 /// Limits recursion here and, through the tree depth, in every later pass.
-const MAX_DEPTH: usize = 64;
+pub(crate) const MAX_DEPTH: usize = 64;
 
 /// Words that cannot name a component, event, rule or local.
-const RESERVED: [&str; 41] = [
+const RESERVED: [&str; 43] = [
     "component",
     "event",
     "rule",
@@ -50,6 +50,8 @@ const RESERVED: [&str; 41] = [
     "within",
     "sqrt",
     "random",
+    "function",
+    "return",
 ];
 
 /// Binary operators, from the loosest level to the tightest.
@@ -339,6 +341,21 @@ impl Parser {
                 } else {
                     ExprKind::Field { component, field }
                 }
+            } else if self.eat("(") {
+                let mut args = Vec::new();
+                let mut height = 1;
+                while !self.eat(")") {
+                    let (arg, h) = self.measured_expr()?;
+                    args.push(arg);
+                    height = height.max(h + 1);
+                    if !self.eat(",") {
+                        self.expect(")")?;
+                        break;
+                    }
+                }
+                self.check_depth(height)?;
+                let kind = ExprKind::Call(component, args);
+                return Ok((Expr { kind, pos }, height));
             } else {
                 ExprKind::Local(component.text)
             }
@@ -348,6 +365,7 @@ impl Parser {
 
     fn script(&mut self) -> Result<Script, Diagnostic> {
         let mut script = Script {
+            functions: Vec::new(),
             required: Vec::new(),
             components: Vec::new(),
             events: Vec::new(),
@@ -358,6 +376,8 @@ impl Parser {
                 script.components.push(self.declaration()?);
             } else if self.eat("event") {
                 script.events.push(self.declaration()?);
+            } else if self.eat("function") {
+                script.functions.push(self.function()?);
             } else if self.eat("behavior") {
                 self.behavior(&mut script)?;
             } else if let Some(rule) = self.rule(None)? {
@@ -367,6 +387,68 @@ impl Parser {
             }
         }
         Ok(script)
+    }
+
+    fn function(&mut self) -> Result<Function, Diagnostic> {
+        let name = self.name()?;
+        self.expect("(")?;
+        let mut params = Vec::new();
+        while !self.eat(")") {
+            let param = self.name()?;
+            self.expect(":")?;
+            params.push((param, self.type_name()?));
+            if !self.eat(",") {
+                self.expect(")")?;
+                break;
+            }
+        }
+        let body = self.steps()?;
+        Ok(Function { name, params, body })
+    }
+
+    fn type_name(&mut self) -> Result<FieldType, Diagnostic> {
+        let name = self.field_name()?;
+        match name.text.as_str() {
+            "Int" => Ok(FieldType::Int),
+            "Float" => Ok(FieldType::Float),
+            "Bool" => Ok(FieldType::Bool),
+            "Str" => Ok(FieldType::Str),
+            "Entity" => Ok(FieldType::Entity),
+            other => {
+                let message =
+                    format!("unknown type '{other}'; use Int, Float, Bool, Str or Entity");
+                Err(Diagnostic::new(name.pos, message))
+            }
+        }
+    }
+
+    /// The block of a function or of an `if` in it. Every way through it returns.
+    fn steps(&mut self) -> Result<Vec<Step>, Diagnostic> {
+        self.expect("{")?;
+        self.nested(|p| {
+            let mut steps = Vec::new();
+            loop {
+                if p.eat("let") {
+                    let name = p.name()?;
+                    p.expect("=")?;
+                    steps.push(Step::Let(name, p.expr()?));
+                } else if p.eat("if") {
+                    let condition = p.expr()?;
+                    steps.push(Step::If(condition, p.steps()?));
+                    if p.eat("else") && !p.is("if") {
+                        steps.extend(p.steps()?);
+                        break;
+                    }
+                } else if p.eat("return") {
+                    steps.push(Step::Return(p.expr()?));
+                    break;
+                } else {
+                    return Err(p.unexpected("'let', 'if' or 'return'"));
+                }
+            }
+            p.expect("}")?;
+            Ok(steps)
+        })
     }
 
     fn declaration(&mut self) -> Result<Declaration, Diagnostic> {
@@ -484,7 +566,7 @@ impl Parser {
     /// is missing.
     fn at_item(&self) -> bool {
         let next = self.tokens.get(self.at + 1).map(|t| &t.kind);
-        ["component", "rule", "on", "fiber", "behavior"]
+        ["component", "rule", "on", "fiber", "behavior", "function"]
             .iter()
             .any(|word| self.is(word))
             || self.is("event") && next != Some(&TokenKind::Symbol("."))
@@ -560,6 +642,9 @@ impl Parser {
             self.nearest()?
         } else if self.is("event") {
             return Err(Diagnostic::new(pos, "event fields are read-only"));
+        } else if self.is("return") {
+            let message = "'return' is only available in functions";
+            return Err(Diagnostic::new(pos, message));
         } else {
             self.assignment()?
         };
@@ -662,6 +747,10 @@ impl Parser {
     fn assignment(&mut self) -> Result<StmtKind, Diagnostic> {
         let mut on = None;
         let mut component = self.name()?;
+        if self.is("(") {
+            let message = "a function only gives a value; use it in an expression";
+            return Err(Diagnostic::new(component.pos, message));
+        }
         self.expect(".")?;
         let mut field = self.field_name()?;
         if self.eat(".") {
@@ -721,6 +810,10 @@ mod tests {
             } => format!("{}.{}.{}", name.text, component.text, field.text),
             ExprKind::EventField(field) => format!("event.{}", field.text),
             ExprKind::Has(name) => format!("(has {})", name.text),
+            ExprKind::Call(name, args) => {
+                let args: Vec<String> = args.iter().map(show).collect();
+                format!("{}({})", name.text, args.join(", "))
+            }
             ExprKind::Random(low, high) => format!("random({}, {})", show(low), show(high)),
             ExprKind::Convert(FieldType::Int, e) => format!("int({})", show(e)),
             ExprKind::Convert(_, e) => format!("float({})", show(e)),
@@ -752,6 +845,7 @@ mod tests {
             ("not a == b and c or d", "(((not (a == b)) and c) or d)"),
             ("-a * -2", "((neg a) * -2)"),
             ("-sqrt(a + b) * 2", "((neg sqrt((a + b))) * 2)"),
+            ("-f(1, a + b) * g()", "((neg f(1, (a + b))) * g())"),
             ("-random(1, a + b) * 2", "((neg random(1, (a + b))) * 2)"),
             ("a-1", "(a - 1)"),
             (

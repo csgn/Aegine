@@ -52,7 +52,9 @@ pub fn compile(src: &str, world: &mut World) -> Result<Program, Vec<Diagnostic>>
     }
     let events = events_of(&script);
     let index = compiled(world).new_script();
+    let functions = code::lower_functions(&script.functions);
     let names = code::Names {
+        functions: &functions,
         registry: &world.registry,
         events: &events,
         used: Default::default(),

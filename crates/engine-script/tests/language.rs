@@ -11,7 +11,7 @@ fn examples() -> Vec<&'static str> {
 
 #[test]
 fn every_example_runs() {
-    assert_eq!(examples().len(), 4);
+    assert_eq!(examples().len(), 5);
     for src in examples() {
         let mut w = World::new();
         let program = compile(src, &mut w).unwrap_or_else(|e| panic!("{src}\n{e:?}"));

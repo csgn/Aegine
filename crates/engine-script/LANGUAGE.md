@@ -45,7 +45,7 @@ on end for Health, Position {
 - **`has Dead`** tells whether the entity of the rule has a component. It cannot ask about another entity. **`event.amount`** is a field of the event in an `on` rule, and read-only.
 - `let d = Position.x * 2.0` names a value until the end of its block. It cannot be changed, and no inner block can use the name again. Use a field for what changes.
 - **Events need braces** in their declaration, and components too, even without fields. Rules outside a behavior need `for`. Two rules, or two fibers, cannot have the same name.
-- There is no `break`, `return`, `;`, `%=`, `1e3`, `.5` or `/* */`. You cannot write functions, and there are no lists, `for` loops or global variables. Text can only be stored and compared with `==` and `!=`.
+- There is no `break`, `;`, `%=`, `1e3`, `.5` or `/* */`. There are no lists, `for` loops or global variables. Text can only be stored and compared with `==` and `!=`.
 
 ## Statements
 
@@ -63,6 +63,42 @@ on end for Health, Position {
 | `while a { }` | Repeats. Only in a `fiber` |
 
 Fields that you leave out get their default. `add`, `remove`, `spawn` and `despawn` take effect after the rule ran for all entities, and events arrive in the next frame. An `on` rule runs once for each event. Rules run in the order in which they are written.
+
+## Functions
+
+A function calculates one value from its parameters. Every rule of the script can use it.
+
+```aegine
+component Position { x = 0.0, y = 0.0 }
+component Player {}
+component Enemy { speed = 2.0 }
+
+function length(x: Float, y: Float) {
+    return sqrt(x * x + y * y)
+}
+
+function clamp(value: Float, low: Float, high: Float) {
+    if value < low { return low }
+    if value > high { return high }
+    return value
+}
+
+rule chase for Enemy, Position {
+    nearest p for Player, Position by Position.x, Position.y {
+        let dx = p.Position.x - Position.x
+        let dy = p.Position.y - Position.y
+        let far = clamp(length(dx, dy), 0.001, 1000.0)
+        Position.x += dx / far * Enemy.speed * dt
+        Position.y += dy / far * Enemy.speed * dt
+    }
+}
+```
+
+- Each parameter needs a type: `Int`, `Float`, `Bool`, `Str` or `Entity`. The type of the result follows from the values after `return`, which must all have the same one.
+- A function can only contain `let`, `if`, `else` and `return`. Every way through it must end with `return`.
+- It only knows its parameters and its own `let` names. It cannot use fields, `event`, `has`, `self` or `dt`, so pass their values to it. It can use `random`.
+- It can call functions above it in the script, but not itself or those further down. Rules can call all functions of their script, but not those of other scripts.
+- One statement can lead to at most 10,000 steps in functions. Each part of a function counts, even in an `if` that does not run.
 
 ## Doing something regularly
 

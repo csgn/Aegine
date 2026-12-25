@@ -10,7 +10,8 @@ use engine_core::{
 
 use crate::ast::{BinaryOp, Name, Rule, Trigger, UnaryOp};
 use crate::code::{
-    lower, Action, Code, Expr, ExprKind, Field, Filter, Init, Names, Near, Op, Receiver, Targets,
+    lower, Action, Code, Expr, ExprKind, Field, Filter, Function, Init, Names, Near, Op, Receiver,
+    Step, Targets,
 };
 use crate::diagnostic::Pos;
 use crate::fiber::Progress;
@@ -345,9 +346,10 @@ impl RuleSystem {
             world.insert_resource(ErrorLog::default());
         }
         let log = &mut world.resource_mut::<ErrorLog>().expect("just inserted").0;
-        let known = log
-            .iter_mut()
-            .find(|e| e.script == self.script && e.pos == pos && e.kind == kind);
+        // Rules that use the same function can fail at the same place.
+        let known = log.iter_mut().find(|e| {
+            (e.script, e.pos, e.kind) == (self.script, pos, kind) && e.rule == self.name.text
+        });
         if let Some(e) = known {
             e.count += 1;
             e.entity = entity;
@@ -720,7 +722,11 @@ impl Body<'_> {
     }
 
     pub(crate) fn condition(&self, e: &Expr) -> Result<bool, Failure> {
-        match self.eval(e)? {
+        self.condition_with(e, &self.frame.locals)
+    }
+
+    fn condition_with(&self, e: &Expr, locals: &[Value]) -> Result<bool, Failure> {
+        match self.eval_with(e, locals)? {
             Value::Bool(v) => Ok(v),
             _ => Err((e.pos, TYPE_MISMATCH)),
         }
@@ -734,24 +740,51 @@ impl Body<'_> {
     }
 
     fn eval(&self, e: &Expr) -> Result<Value, Failure> {
+        self.eval_with(e, &self.frame.locals)
+    }
+
+    /// Returns the value of a function. `locals` are the arguments.
+    fn call(&self, function: &Function, mut locals: Vec<Value>) -> Result<Value, Failure> {
+        let mut steps = function.body.iter();
+        loop {
+            match steps.next().expect("every block returns") {
+                Step::Let(value) => {
+                    let value = self.eval_with(value, &locals)?;
+                    locals.push(value);
+                }
+                Step::If(condition, then) => {
+                    if self.condition_with(condition, &locals)? {
+                        steps = then.iter();
+                    }
+                }
+                Step::Return(value) => return self.eval_with(value, &locals),
+            }
+        }
+    }
+
+    fn eval_with(&self, e: &Expr, locals: &[Value]) -> Result<Value, Failure> {
         let at = |kind| (e.pos, kind);
         Ok(match &e.kind {
             ExprKind::Literal(v) => v.clone(),
             ExprKind::Dt => Value::Float(self.dt),
             ExprKind::SelfEntity => Value::Entity(Some(self.entity)),
-            ExprKind::Local(local) => self.frame.locals[*local].clone(),
+            ExprKind::Local(local) => locals[*local].clone(),
             ExprKind::Field(field) => self.field(field)?,
             ExprKind::EventField(index) => {
                 self.event.expect("the checker allows it only in `on`")[*index].clone()
             }
             ExprKind::Has(component) => Value::Bool(self.world.has(self.entity, *component)),
-            ExprKind::Convert(to, value) => match (to, self.eval(value)?) {
+            ExprKind::Convert(to, value) => match (to, self.eval_with(value, locals)?) {
                 (FieldType::Int, Value::Float(v)) => Value::Int(v as i64),
                 (FieldType::Float, Value::Int(v)) => Value::Float(v as f64),
                 _ => return Err(at(TYPE_MISMATCH)),
             },
+            ExprKind::Call(function, args) => {
+                let args = args.iter().map(|e| self.eval_with(e, locals));
+                self.call(function, args.collect::<Result<_, _>>()?)?
+            }
             ExprKind::Random(low, high) => {
-                let ends = (self.eval(low)?, self.eval(high)?);
+                let ends = (self.eval_with(low, locals)?, self.eval_with(high, locals)?);
                 let random = self.world.resource::<Random>();
                 match (random.expect("added before the rule runs"), ends) {
                     (random, (Value::Int(l), Value::Int(h))) => Value::Int(random.int(l, h)),
@@ -761,12 +794,14 @@ impl Body<'_> {
                     _ => return Err(at(TYPE_MISMATCH)),
                 }
             }
-            ExprKind::Unary(UnaryOp::Not, value) => Value::Bool(!self.condition(value)?),
-            ExprKind::Unary(UnaryOp::Sqrt, value) => match self.eval(value)? {
+            ExprKind::Unary(UnaryOp::Not, value) => {
+                Value::Bool(!self.condition_with(value, locals)?)
+            }
+            ExprKind::Unary(UnaryOp::Sqrt, value) => match self.eval_with(value, locals)? {
                 Value::Float(v) => Value::Float(v.sqrt()),
                 _ => return Err(at(TYPE_MISMATCH)),
             },
-            ExprKind::Unary(UnaryOp::Neg, value) => match self.eval(value)? {
+            ExprKind::Unary(UnaryOp::Neg, value) => match self.eval_with(value, locals)? {
                 Value::Int(v) => {
                     let negated = v.checked_neg();
                     Value::Int(negated.ok_or(at(RuntimeErrorKind::IntOverflow))?)
@@ -774,15 +809,18 @@ impl Body<'_> {
                 Value::Float(v) => Value::Float(-v),
                 _ => return Err(at(TYPE_MISMATCH)),
             },
-            ExprKind::Binary(BinaryOp::And, left, right) => {
-                Value::Bool(self.condition(left)? && self.condition(right)?)
-            }
-            ExprKind::Binary(BinaryOp::Or, left, right) => {
-                Value::Bool(self.condition(left)? || self.condition(right)?)
-            }
-            ExprKind::Binary(op, left, right) => {
-                binary(*op, self.eval(left)?, self.eval(right)?).map_err(at)?
-            }
+            ExprKind::Binary(BinaryOp::And, left, right) => Value::Bool(
+                self.condition_with(left, locals)? && self.condition_with(right, locals)?,
+            ),
+            ExprKind::Binary(BinaryOp::Or, left, right) => Value::Bool(
+                self.condition_with(left, locals)? || self.condition_with(right, locals)?,
+            ),
+            ExprKind::Binary(op, left, right) => binary(
+                *op,
+                self.eval_with(left, locals)?,
+                self.eval_with(right, locals)?,
+            )
+            .map_err(at)?,
         })
     }
 }

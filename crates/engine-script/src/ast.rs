@@ -38,6 +38,8 @@ pub(crate) enum ExprKind {
     Convert(FieldType, Box<Expr>),
     /// A random number between two others.
     Random(Box<Expr>, Box<Expr>),
+    /// The value of a function.
+    Call(Name, Vec<Expr>),
     Unary(UnaryOp, Box<Expr>),
     Binary(BinaryOp, Box<Expr>, Box<Expr>),
 }
@@ -174,8 +176,25 @@ pub(crate) struct Rule {
     /// The source without blanks and comments, to tell if a rule was edited.
     pub(crate) tokens: Vec<TokenKind>,
 }
+/// A calculation with a name.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct Function {
+    pub(crate) name: Name,
+    pub(crate) params: Vec<(Name, FieldType)>,
+    pub(crate) body: Vec<Step>,
+}
+/// A part of a function. The last one of each block is `Return`.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) enum Step {
+    Let(Name, Expr),
+    /// What comes after it is also its `else` block, because the block always
+    /// returns.
+    If(Expr, Vec<Step>),
+    Return(Expr),
+}
 #[derive(Clone, PartialEq, Debug)]
 pub(crate) struct Script {
+    pub(crate) functions: Vec<Function>,
     /// Components in the `for` lists of behaviors, which may have no rules.
     pub(crate) required: Vec<Name>,
     pub(crate) components: Vec<Declaration>,

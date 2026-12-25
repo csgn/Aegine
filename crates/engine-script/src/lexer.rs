@@ -18,9 +18,9 @@ pub(crate) struct Token {
 }
 
 /// Two-character symbols come first, so the longest match wins.
-const SYMBOLS: [&str; 22] = [
+const SYMBOLS: [&str; 23] = [
     "+=", "-=", "*=", "/=", "==", "!=", "<=", ">=", "{", "}", "(", ")", ",", ".", "=", "<", ">",
-    "+", "-", "*", "/", "%",
+    "+", "-", "*", "/", "%", ":",
 ];
 
 /// How long a name can be, in bytes.

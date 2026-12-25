@@ -34,9 +34,28 @@ pub(crate) enum ExprKind {
     /// The target type is `Int` or `Float`.
     Convert(FieldType, Box<Expr>),
     Random(Box<Expr>, Box<Expr>),
+    Call(Rc<Function>, Vec<Expr>),
     Unary(UnaryOp, Box<Expr>),
     Binary(BinaryOp, Box<Expr>, Box<Expr>),
 }
+
+/// A function. Its locals are the parameters and then those of `Step::Let`.
+pub(crate) struct Function {
+    pub(crate) body: Vec<Step>,
+    /// How many operations a call takes at most.
+    cost: usize,
+}
+
+pub(crate) enum Step {
+    /// Adds a local.
+    Let(Expr),
+    /// Goes on with the block if the condition is true.
+    If(Expr, Vec<Step>),
+    Return(Expr),
+}
+
+/// The functions of a script, by name.
+pub(crate) type Functions = BTreeMap<String, Rc<Function>>;
 
 /// A component's field, of the entity the body runs for or of another one.
 pub(crate) struct Field {
@@ -151,10 +170,22 @@ impl Expr {
     fn cost(&self) -> usize {
         1 + match &self.kind {
             ExprKind::Convert(_, e) | ExprKind::Unary(_, e) => e.cost(),
+            ExprKind::Call(f, args) => f.cost + args.iter().map(Expr::cost).sum::<usize>(),
             ExprKind::Random(left, right) | ExprKind::Binary(_, left, right) => {
                 left.cost() + right.cost()
             }
             _ => 0,
+        }
+    }
+}
+
+impl Step {
+    fn cost(&self) -> usize {
+        1 + match self {
+            Step::Let(e) | Step::Return(e) => e.cost(),
+            Step::If(condition, then) => {
+                condition.cost() + then.iter().map(Step::cost).sum::<usize>()
+            }
         }
     }
 }
@@ -222,6 +253,7 @@ pub(crate) struct Code {
 pub(crate) struct Names<'a> {
     pub(crate) registry: &'a Registry,
     pub(crate) events: &'a Events,
+    pub(crate) functions: &'a Functions,
     /// The components looked up so far.
     pub(crate) used: RefCell<BTreeSet<ComponentId>>,
 }
@@ -254,15 +286,33 @@ fn field_index(schema: &Schema, field: &Name) -> usize {
     index.expect(CHECKED)
 }
 
+pub(crate) fn lower_functions(functions: &[ast::Function]) -> Functions {
+    let mut lowered = Functions::new();
+    for f in functions {
+        // They use nothing of the world.
+        let names = Names {
+            registry: &Registry::default(),
+            events: &Events::new(),
+            functions: &lowered,
+            used: RefCell::default(),
+        };
+        let mut lowering = Lowering::new(&names, None);
+        lowering.locals = f
+            .params
+            .iter()
+            .map(|(name, _)| name.text.as_str())
+            .collect();
+        let body = lowering.steps(&f.body);
+        let cost = body.iter().map(Step::cost).sum();
+        let function = Rc::new(Function { body, cost });
+        lowered.insert(f.name.text.clone(), function);
+    }
+    lowered
+}
+
 /// `event` is the name of the event the body handles.
 pub(crate) fn lower(body: &[Stmt], event: Option<&Name>, names: &Names) -> Code {
-    let mut lowering = Lowering {
-        names,
-        event: event.map(|name| names.event(name).as_ref()),
-        ops: Vec::new(),
-        targets: Vec::new(),
-        locals: Vec::new(),
-    };
+    let mut lowering = Lowering::new(names, event.map(|name| names.event(name).as_ref()));
     // The locals of the outermost block end with the run itself.
     for stmt in body {
         lowering.stmt(stmt);
@@ -294,6 +344,35 @@ struct Lowering<'a> {
 }
 
 impl<'a> Lowering<'a> {
+    fn new(names: &'a Names<'a>, event: Option<&'a Schema>) -> Self {
+        Lowering {
+            names,
+            event,
+            ops: Vec::new(),
+            targets: Vec::new(),
+            locals: Vec::new(),
+        }
+    }
+
+    /// Lowers a block of a function.
+    fn steps(&mut self, body: &'a [ast::Step]) -> Vec<Step> {
+        let outer = self.locals.len();
+        let mut steps = Vec::new();
+        for step in body {
+            steps.push(match step {
+                ast::Step::Let(name, value) => {
+                    let value = self.expr(value);
+                    self.locals.push(&name.text);
+                    Step::Let(value)
+                }
+                ast::Step::If(condition, then) => Step::If(self.expr(condition), self.steps(then)),
+                ast::Step::Return(value) => Step::Return(self.expr(value)),
+            });
+        }
+        self.locals.truncate(outer);
+        steps
+    }
+
     fn block(&mut self, body: &'a [Stmt]) {
         let outer = self.locals.len();
         for stmt in body {
@@ -520,6 +599,10 @@ impl<'a> Lowering<'a> {
             }
             ast::ExprKind::Has(name) => ExprKind::Has(self.names.component(name)),
             ast::ExprKind::Convert(to, value) => ExprKind::Convert(*to, boxed(value)),
+            ast::ExprKind::Call(name, args) => {
+                let function = Rc::clone(&self.names.functions[&name.text]);
+                ExprKind::Call(function, args.iter().map(|e| self.expr(e)).collect())
+            }
             ast::ExprKind::Random(low, high) => ExprKind::Random(boxed(low), boxed(high)),
             ast::ExprKind::Unary(op, value) => ExprKind::Unary(*op, boxed(value)),
             ast::ExprKind::Binary(op, left, right) => {
@@ -570,6 +653,7 @@ mod tests {
         let names = Names {
             registry: &registry,
             events: &Events::new(),
+            functions: &Functions::new(),
             used: RefCell::default(),
         };
         let ops = lower(&script.rules[0].body, None, &names).ops;

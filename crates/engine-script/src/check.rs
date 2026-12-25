@@ -5,6 +5,8 @@ use engine_core::{FieldType, Registry, Schema, Value};
 use crate::ast::*;
 use crate::diagnostic::{Diagnostic, Pos};
 use crate::near::MAX_DIMENSIONS;
+use crate::parser::MAX_DEPTH;
+use crate::run::MAX_STEPS;
 
 type Fields = BTreeMap<String, FieldType>;
 
@@ -28,6 +30,9 @@ pub(crate) fn check(script: &Script, known: &Components) -> Vec<Diagnostic> {
         known,
         components: BTreeMap::new(),
         events: BTreeMap::new(),
+        functions: BTreeMap::new(),
+        function: None,
+        effort: Effort::default(),
         with: Vec::new(),
         event: None,
         in_fiber: false,
@@ -47,6 +52,11 @@ struct Checker<'a> {
     /// Declared in the script.
     components: BTreeMap<&'a str, Fields>,
     events: BTreeMap<&'a str, Fields>,
+    /// `None` until the function was checked.
+    functions: BTreeMap<&'a str, Option<Signature>>,
+    /// The function being checked.
+    function: Option<&'a str>,
+    effort: Effort,
     /// The current rule's `for` list.
     with: Vec<&'a str>,
     /// The event the current rule handles.
@@ -54,6 +64,36 @@ struct Checker<'a> {
     in_fiber: bool,
     locals: Vec<Local<'a>>,
     errors: Vec<Diagnostic>,
+}
+
+/// What the callers of a function need to know.
+#[derive(Clone)]
+struct Signature {
+    params: Vec<FieldType>,
+    /// `None` if finding it failed.
+    result: Option<FieldType>,
+    /// How many steps a call takes at most.
+    steps: usize,
+    /// How deep its expressions are, with those of the functions it calls.
+    depth: usize,
+    /// Whether this is too much, which was reported.
+    failed: bool,
+}
+
+/// How much there is to do in the current function, and how much of it by calls.
+/// Bounds on this keep a few lines from causing endless work.
+#[derive(Default)]
+struct Effort {
+    /// In the current function.
+    steps: usize,
+    /// In the calls of the current statement.
+    calls: usize,
+    /// Depth of the expression being checked.
+    depth: usize,
+    /// The largest depth so far.
+    deepest: usize,
+    /// Whether there was too much.
+    failed: bool,
 }
 
 /// A visible local.
@@ -89,6 +129,7 @@ impl<'a> Checker<'a> {
                 self.events.insert(name, fields);
             }
         }
+        self.declared_functions(script);
         for name in &script.required {
             self.known_component(name);
         }
@@ -105,6 +146,70 @@ impl<'a> Checker<'a> {
             }
             self.rule(rule);
         }
+    }
+
+    fn declared_functions(&mut self, script: &'a Script) {
+        let names = script
+            .functions
+            .iter()
+            .map(|f| (f.name.text.as_str(), None));
+        self.functions = names.collect();
+        for f in &script.functions {
+            let name = f.name.text.as_str();
+            let signature = self.signature(f);
+            if self.functions[name].is_some() {
+                self.error(f.name.pos, format!("duplicate function '{name}'"));
+            } else {
+                self.functions.insert(name, Some(signature));
+            }
+        }
+    }
+
+    fn signature(&mut self, f: &'a Function) -> Signature {
+        self.function = Some(&f.name.text);
+        self.effort = Effort::default();
+        for (name, ty) in &f.params {
+            self.new_local(name, Some(*ty));
+        }
+        let mut result = None;
+        self.steps(&f.body, &mut result);
+        self.locals.clear();
+        self.function = None;
+        let effort = std::mem::take(&mut self.effort);
+        Signature {
+            params: f.params.iter().map(|(_, ty)| *ty).collect(),
+            result,
+            steps: effort.steps,
+            depth: effort.deepest,
+            failed: effort.failed,
+        }
+    }
+
+    /// Checks a block of a function. `result` is the type of the first value found.
+    fn steps(&mut self, body: &'a [Step], result: &mut Option<FieldType>) {
+        let outer = self.locals.len();
+        for step in body {
+            self.effort.calls = 0;
+            self.effort.steps += 1;
+            match step {
+                Step::Let(name, value) => {
+                    let ty = self.infer(value);
+                    self.new_local(name, ty);
+                }
+                Step::If(condition, then) => {
+                    self.expect(condition, Some(FieldType::Bool));
+                    self.steps(then, result);
+                }
+                Step::Return(value) => {
+                    let found = self.infer(value);
+                    match (found, *result) {
+                        (Some(found), Some(want)) => self.compare(value, found, want),
+                        _ => *result = result.or(found),
+                    }
+                }
+            }
+        }
+        self.locals.truncate(outer);
     }
 
     fn declared_fields(&mut self, d: &Declaration) -> Fields {
@@ -130,6 +235,7 @@ impl<'a> Checker<'a> {
     }
 
     fn rule(&mut self, rule: &'a Rule) {
+        self.effort = Effort::default();
         self.filter(&rule.with, &rule.without);
         self.with = rule.with.iter().map(|n| n.text.as_str()).collect();
         self.in_fiber = matches!(rule.trigger, Trigger::Fiber);
@@ -192,21 +298,26 @@ impl<'a> Checker<'a> {
         free
     }
 
+    fn new_local(&mut self, name: &'a Name, ty: Option<FieldType>) {
+        if self.new_name(name) {
+            self.locals.push(Local {
+                name: &name.text,
+                ty,
+                bound: None,
+            });
+        }
+    }
+
     fn local(&self, name: &str) -> Option<&Local<'a>> {
         self.locals.iter().rfind(|l| l.name == name)
     }
 
     fn stmt(&mut self, stmt: &'a Stmt) {
+        self.effort.calls = 0;
         match &stmt.kind {
             StmtKind::Let { name, value } => {
                 let ty = self.infer(value);
-                if self.new_name(name) {
-                    self.locals.push(Local {
-                        name: &name.text,
-                        ty,
-                        bound: None,
-                    });
-                }
+                self.new_local(name, ty);
             }
             StmtKind::Assign {
                 on,
@@ -470,6 +581,28 @@ impl<'a> Checker<'a> {
 
     /// The type of `e`, or `None` after reporting why it has none.
     fn infer(&mut self, e: &Expr) -> Option<FieldType> {
+        let effort = &mut self.effort;
+        effort.steps += 1;
+        effort.depth += 1;
+        effort.deepest = effort.deepest.max(effort.depth);
+        let ty = self.infer_kind(e);
+        self.effort.depth -= 1;
+        ty
+    }
+
+    fn infer_kind(&mut self, e: &Expr) -> Option<FieldType> {
+        use ExprKind::{BoundField, Dt, EventField, Field, Has, SelfEntity};
+
+        if self.function.is_some()
+            && matches!(
+                e.kind,
+                Dt | SelfEntity | Field { .. } | BoundField { .. } | EventField(_) | Has(_)
+            )
+        {
+            let message = "a function only knows its parameters; pass the value to it";
+            self.error(e.pos, message.into());
+            return None;
+        }
         match &e.kind {
             ExprKind::Literal(v) => Some(v.ty()),
             ExprKind::Dt => Some(FieldType::Float),
@@ -509,6 +642,7 @@ impl<'a> Checker<'a> {
                 }
                 Some(*to)
             }
+            ExprKind::Call(name, args) => self.call(name, args),
             ExprKind::Random(low, high) => {
                 let ty = self.infer(low);
                 let ty = self.number(ty, low.pos);
@@ -528,6 +662,56 @@ impl<'a> Checker<'a> {
             }
             ExprKind::Binary(op, left, right) => self.binary(*op, left, right),
         }
+    }
+
+    fn call(&mut self, name: &Name, args: &[Expr]) -> Option<FieldType> {
+        let signature = match self.functions.get(name.text.as_str()) {
+            Some(Some(signature)) => signature.clone(),
+            missing => {
+                let name_text = &name.text;
+                let message = if missing.is_none() {
+                    format!("unknown function '{name_text}'")
+                } else if self.function == Some(name_text) {
+                    "a function cannot call itself".into()
+                } else {
+                    format!(
+                        "'{name_text}' is declared further down; a function can only call those above it"
+                    )
+                };
+                self.error(name.pos, message);
+                for arg in args {
+                    self.infer(arg);
+                }
+                return None;
+            }
+        };
+        let (want, found) = (signature.params.len(), args.len());
+        if want != found {
+            let values = if want == 1 { "value" } else { "values" };
+            let message = format!("'{}' takes {want} {values}, found {found}", name.text);
+            self.error(name.pos, message);
+        }
+        for (i, arg) in args.iter().enumerate() {
+            self.expect(arg, signature.params.get(i).copied());
+        }
+        let effort = &mut self.effort;
+        if signature.failed {
+            // Its callers are too much as well, but one error is enough.
+            effort.failed = true;
+            return signature.result;
+        }
+        effort.steps = effort.steps.saturating_add(signature.steps);
+        effort.calls = effort.calls.saturating_add(signature.steps);
+        let depth = effort.depth + signature.depth;
+        effort.deepest = effort.deepest.max(depth);
+        if depth > MAX_DEPTH && !effort.failed {
+            effort.failed = true;
+            self.error(name.pos, "nesting is too deep".into());
+        } else if effort.calls > MAX_STEPS && !effort.failed {
+            effort.failed = true;
+            self.error(name.pos, "this calls too many functions".into());
+        }
+        signature.result
     }
 
     fn binary(&mut self, op: BinaryOp, left: &Expr, right: &Expr) -> Option<FieldType> {
