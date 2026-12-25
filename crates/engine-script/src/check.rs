@@ -217,9 +217,12 @@ impl<'a> Checker<'a> {
 
     /// Checks `e` and that its type is `want`, if that is known.
     fn expect(&mut self, e: &Expr, want: Option<FieldType>) {
-        let (Some(found), Some(want)) = (self.infer(e), want) else {
-            return;
-        };
+        if let (Some(found), Some(want)) = (self.infer(e), want) {
+            self.compare(e, found, want);
+        }
+    }
+
+    fn compare(&mut self, e: &Expr, found: FieldType, want: FieldType) {
         if found == want {
             return;
         }
@@ -300,22 +303,40 @@ impl<'a> Checker<'a> {
             }
             Eq | Ne => {
                 let ty = self.infer(left);
-                self.expect(right, ty);
+                self.right_operand(left, ty, right);
                 Some(FieldType::Bool)
             }
-            Lt | Le | Gt | Ge => {
+            Lt | Le | Gt | Ge | Add | Sub | Mul | Div | Rem => {
                 let ty = self.infer(left);
                 let ty = self.number(ty, left.pos);
-                self.expect(right, ty);
-                Some(FieldType::Bool)
-            }
-            Add | Sub | Mul | Div | Rem => {
-                let ty = self.infer(left);
-                let ty = self.number(ty, left.pos);
-                self.expect(right, ty);
-                ty
+                let ty = self.right_operand(left, ty, right);
+                if matches!(op, Lt | Le | Gt | Ge) {
+                    Some(FieldType::Bool)
+                } else {
+                    ty
+                }
             }
         }
+    }
+
+    /// Checks `right` against the type of `left` and returns their common type.
+    /// Next to a `Float`, an `Int` literal is what needs fixing, on either side.
+    fn right_operand(
+        &mut self,
+        left: &Expr,
+        ty: Option<FieldType>,
+        right: &Expr,
+    ) -> Option<FieldType> {
+        let (Some(found), Some(want)) = (self.infer(right), ty) else {
+            return ty;
+        };
+        let is_int_literal = matches!(left.kind, ExprKind::Literal(Value::Int(_)));
+        if is_int_literal && found == FieldType::Float {
+            self.compare(left, want, found);
+            return Some(found);
+        }
+        self.compare(right, found, want);
+        ty
     }
 }
 
@@ -427,6 +448,28 @@ mod tests {
             ("event hit { }", "2:7: duplicate event 'hit'"),
         ] {
             assert_eq!(errors(&format!("{DECLS}{body}")), [want], "{body}");
+        }
+    }
+
+    #[test]
+    fn int_literal_adapts_its_hint_to_a_float_on_the_right() {
+        for (body, want) in [
+            (
+                "if 0 < P.x { }",
+                "2:19: expected Float, found Int; write 0.0",
+            ),
+            (
+                "P.x = 2 * P.x",
+                "2:22: expected Float, found Int; write 2.0",
+            ),
+            ("P.x = 1 + dt", "2:22: expected Float, found Int; write 1.0"),
+            (
+                "if -1 == P.x { }",
+                "2:19: expected Float, found Int; write -1.0",
+            ),
+        ] {
+            let src = format!("{DECLS}rule r for P {{ {body} }}");
+            assert_eq!(errors(&src), [want], "{body}");
         }
     }
 
