@@ -2,6 +2,7 @@
 
 mod ast;
 mod check;
+mod code;
 mod diagnostic;
 mod lexer;
 mod parser;

@@ -1,0 +1,137 @@
+use crate::ast::{Expr, Stmt, StmtKind};
+
+/// One step of a rule body. A flat list can stop at any step and go on later.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) enum Op {
+    /// Any statement without a body of its own.
+    Do(Stmt),
+    /// Continues at the index if the condition is false.
+    JumpIfNot(Expr, usize),
+    Jump(usize),
+    /// Ends a block: keeps only the first n locals.
+    KeepLocals(usize),
+}
+
+pub(crate) fn lower(body: &[Stmt]) -> Vec<Op> {
+    let mut lowering = Lowering {
+        ops: Vec::new(),
+        locals: 0,
+    };
+    // The locals of the outermost block end with the run itself.
+    for stmt in body {
+        lowering.stmt(stmt);
+    }
+    lowering.ops
+}
+
+struct Lowering {
+    ops: Vec<Op>,
+    /// How many locals are visible at this point.
+    locals: usize,
+}
+
+impl Lowering {
+    fn block(&mut self, body: &[Stmt]) {
+        let outer = self.locals;
+        for stmt in body {
+            self.stmt(stmt);
+        }
+        if self.locals > outer {
+            self.ops.push(Op::KeepLocals(outer));
+            self.locals = outer;
+        }
+    }
+
+    fn stmt(&mut self, stmt: &Stmt) {
+        match &stmt.kind {
+            StmtKind::If {
+                condition,
+                then,
+                otherwise,
+            } => {
+                let branch = self.jump_if_not(condition);
+                self.block(then);
+                if otherwise.is_empty() {
+                    self.land(branch);
+                    return;
+                }
+                let skip = self.ops.len();
+                self.ops.push(Op::Jump(0));
+                self.land(branch);
+                self.block(otherwise);
+                self.land(skip);
+            }
+            _ => {
+                if matches!(stmt.kind, StmtKind::Let { .. }) {
+                    self.locals += 1;
+                }
+                self.ops.push(Op::Do(stmt.clone()));
+            }
+        }
+    }
+
+    /// Adds a branch whose target `land` sets later. Returns its index.
+    fn jump_if_not(&mut self, condition: &Expr) -> usize {
+        self.ops.push(Op::JumpIfNot(condition.clone(), 0));
+        self.ops.len() - 1
+    }
+
+    /// Makes the jump at `from` go to the next op.
+    fn land(&mut self, from: usize) {
+        let here = self.ops.len();
+        if let Op::JumpIfNot(_, to) | Op::Jump(to) = &mut self.ops[from] {
+            *to = here;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parser::parse;
+
+    /// One word per op of the first rule's body.
+    fn list(src: &str) -> Vec<String> {
+        let script = parse(src).unwrap();
+        let ops = lower(&script.rules[0].body);
+        ops.iter()
+            .map(|op| match op {
+                Op::Do(stmt) => match &stmt.kind {
+                    StmtKind::Let { .. } => "let".into(),
+                    StmtKind::Assign { .. } => "assign".into(),
+                    StmtKind::Emit { .. } => "emit".into(),
+                    StmtKind::Add(_) => "add".into(),
+                    StmtKind::Remove(_) => "remove".into(),
+                    StmtKind::Despawn => "despawn".into(),
+                    other => panic!("{other:?}"),
+                },
+                Op::JumpIfNot(_, to) => format!("unless -> {to}"),
+                Op::Jump(to) => format!("goto {to}"),
+                Op::KeepLocals(n) => format!("keep {n}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn lowers_branches_to_jumps() {
+        assert_eq!(
+            list(
+                "rule r for A { let a = true if a { let b = 1 despawn } else { remove A } add A }"
+            ),
+            [
+                "let",
+                "unless -> 6",
+                "let",
+                "despawn",
+                "keep 1",
+                "goto 7",
+                "remove",
+                "add"
+            ]
+        );
+        assert_eq!(
+            list("rule r for A { if true { despawn } add A }"),
+            ["unless -> 2", "despawn", "add"]
+        );
+    }
+}

@@ -7,6 +7,7 @@ use engine_core::{
 };
 
 use crate::ast::*;
+use crate::code::{lower, Op};
 use crate::diagnostic::Pos;
 
 /// Scripts cannot emit while this many events await the next frame. It keeps
@@ -48,35 +49,6 @@ pub fn runtime_errors(world: &World) -> &[RuntimeError] {
     world.resource::<ErrorLog>().map_or(&[], |log| &log.0)
 }
 
-fn report(
-    world: &mut World,
-    script: u32,
-    rule: &Rule,
-    (pos, kind): Failure,
-    entity: Option<Entity>,
-) {
-    if world.resource::<ErrorLog>().is_none() {
-        world.insert_resource(ErrorLog::default());
-    }
-    let log = &mut world.resource_mut::<ErrorLog>().expect("just inserted").0;
-    let known = log
-        .iter_mut()
-        .find(|e| e.script == script && e.pos == pos && e.kind == kind);
-    if let Some(e) = known {
-        e.count += 1;
-        e.entity = entity;
-    } else {
-        log.push(RuntimeError {
-            script,
-            rule: rule.name.text.clone(),
-            pos,
-            kind,
-            entity,
-            count: 1,
-        });
-    }
-}
-
 /// A checked script, ready to run.
 pub struct Program {
     pub(crate) script: u32,
@@ -90,13 +62,17 @@ impl Program {
     /// schedule only with the world the script was compiled for.
     pub fn install(self, schedule: &mut Schedule) {
         let events = Rc::new(self.events);
-        for rule in self.rules {
-            let events = Rc::clone(&events);
+        for mut rule in self.rules {
             let name = rule.name.text.clone();
-            let script = self.script;
+            let system = RuleSystem {
+                script: self.script,
+                code: lower(&std::mem::take(&mut rule.body)),
+                rule,
+                events: Rc::clone(&events),
+            };
             schedule.add(&name, move |w: &mut World, c: &mut Commands, dt: f64| {
-                if let Err(failure) = run_rule(script, &rule, &events, w, c, dt) {
-                    report(w, script, &rule, failure, None);
+                if let Err(failure) = system.step(w, c, dt) {
+                    system.report(w, failure, None);
                 }
             });
         }
@@ -105,58 +81,94 @@ impl Program {
 
 type Failure = (Pos, RuntimeErrorKind);
 
-/// Fails only if the rule cannot run at all.
-fn run_rule(
+/// A rule as the schedule runs it.
+struct RuleSystem {
     script: u32,
-    rule: &Rule,
-    events: &BTreeMap<String, Schema>,
-    world: &mut World,
-    commands: &mut Commands,
-    dt: f64,
-) -> Result<(), Failure> {
-    let with = component_ids(world, &rule.with)?;
-    let without = component_ids(world, &rule.without)?;
-    let mut run = |world: &mut World, entity, event: Option<(&Schema, &[Value])>| {
+    /// Its body was moved to `code`.
+    rule: Rule,
+    code: Vec<Op>,
+    events: Rc<BTreeMap<String, Schema>>,
+}
+
+impl RuleSystem {
+    /// Runs one frame. Fails only if the rule cannot run at all.
+    fn step(&self, world: &mut World, commands: &mut Commands, dt: f64) -> Result<(), Failure> {
+        let with = component_ids(world, &self.rule.with)?;
+        let without = component_ids(world, &self.rule.without)?;
+        let Trigger::Event(name) = &self.rule.trigger else {
+            for entity in world.query(&with, &without) {
+                self.run_once(world, commands, dt, entity, None);
+            }
+            return Ok(());
+        };
+        let schema = &self.events[&name.text];
+        let received: Vec<Event> = world.events(&name.text).into_iter().cloned().collect();
+        for event in received {
+            if !args_match(schema, &event.args) {
+                let failure = (self.rule.name.pos, RuntimeErrorKind::BadEventArgs);
+                self.report(world, failure, event.source);
+                continue;
+            }
+            let mut targets = match event.source {
+                Some(e) => vec![e],
+                None => world.query(&with, &without),
+            };
+            // Dead entities have no components, so this drops them too.
+            targets.retain(|&e| {
+                with.iter().all(|&c| world.has(e, c)) && !without.iter().any(|&c| world.has(e, c))
+            });
+            for entity in targets {
+                self.run_once(world, commands, dt, entity, Some((schema, &event.args)));
+            }
+        }
+        Ok(())
+    }
+
+    /// Runs the whole body for `entity` and reports its failure.
+    fn run_once(
+        &self,
+        world: &mut World,
+        commands: &mut Commands,
+        dt: f64,
+        entity: Entity,
+        event: Option<(&Schema, &[Value])>,
+    ) {
         let mut body = Body {
             world,
             commands,
-            events,
+            events: &self.events,
             event,
             dt,
             entity,
-            locals: Vec::new(),
+            frame: &mut Frame::default(),
         };
-        if let Err(failure) = body.block(&rule.body) {
-            report(world, script, rule, failure, Some(entity));
-        }
-    };
-    let Trigger::Event(name) = &rule.trigger else {
-        for entity in world.query(&with, &without) {
-            run(world, entity, None);
-        }
-        return Ok(());
-    };
-    let schema = &events[&name.text];
-    let received: Vec<Event> = world.events(&name.text).into_iter().cloned().collect();
-    for event in received {
-        if !args_match(schema, &event.args) {
-            let failure = (rule.name.pos, RuntimeErrorKind::BadEventArgs);
-            report(world, script, rule, failure, event.source);
-            continue;
-        }
-        let mut targets = match event.source {
-            Some(e) => vec![e],
-            None => world.query(&with, &without),
-        };
-        // Dead entities have no components, so this drops them too.
-        targets.retain(|&e| {
-            with.iter().all(|&c| world.has(e, c)) && !without.iter().any(|&c| world.has(e, c))
-        });
-        for entity in targets {
-            run(world, entity, Some((schema, &event.args)));
+        if let Err(failure) = body.run(&self.code) {
+            self.report(world, failure, Some(entity));
         }
     }
-    Ok(())
+
+    fn report(&self, world: &mut World, (pos, kind): Failure, entity: Option<Entity>) {
+        if world.resource::<ErrorLog>().is_none() {
+            world.insert_resource(ErrorLog::default());
+        }
+        let log = &mut world.resource_mut::<ErrorLog>().expect("just inserted").0;
+        let known = log
+            .iter_mut()
+            .find(|e| e.script == self.script && e.pos == pos && e.kind == kind);
+        if let Some(e) = known {
+            e.count += 1;
+            e.entity = entity;
+        } else {
+            log.push(RuntimeError {
+                script: self.script,
+                rule: self.rule.name.text.clone(),
+                pos,
+                kind,
+                entity,
+                count: 1,
+            });
+        }
+    }
 }
 
 fn args_match(schema: &Schema, args: &[Value]) -> bool {
@@ -173,7 +185,15 @@ fn component_id(world: &World, name: &Name) -> Result<ComponentId, Failure> {
     world.registry.id(&name.text).ok_or((name.pos, unknown))
 }
 
-/// One run of a rule's body for one entity.
+/// How far a body has run for one entity.
+#[derive(Default)]
+struct Frame {
+    /// Index of the next op.
+    at: usize,
+    locals: Vec<(String, Value)>,
+}
+
+/// Access to everything a rule's body can use while it runs for one entity.
 struct Body<'a> {
     world: &'a mut World,
     commands: &'a mut Commands,
@@ -182,24 +202,33 @@ struct Body<'a> {
     event: Option<(&'a Schema, &'a [Value])>,
     dt: f64,
     entity: Entity,
-    locals: Vec<(&'a str, Value)>,
+    frame: &'a mut Frame,
 }
 
-impl<'a> Body<'a> {
-    fn block(&mut self, body: &'a [Stmt]) -> Result<(), Failure> {
-        let outer = self.locals.len();
-        for stmt in body {
-            self.stmt(stmt)?;
+impl Body<'_> {
+    /// Continues at `frame.at` until the end of `code`.
+    fn run(&mut self, code: &[Op]) -> Result<(), Failure> {
+        while let Some(op) = code.get(self.frame.at) {
+            self.frame.at += 1;
+            match op {
+                Op::Do(stmt) => self.stmt(stmt)?,
+                Op::JumpIfNot(condition, to) => {
+                    if !self.condition(condition)? {
+                        self.frame.at = *to;
+                    }
+                }
+                Op::Jump(to) => self.frame.at = *to,
+                Op::KeepLocals(n) => self.frame.locals.truncate(*n),
+            }
         }
-        self.locals.truncate(outer);
         Ok(())
     }
 
-    fn stmt(&mut self, stmt: &'a Stmt) -> Result<(), Failure> {
+    fn stmt(&mut self, stmt: &Stmt) -> Result<(), Failure> {
         match &stmt.kind {
             StmtKind::Let { name, value } => {
                 let value = self.eval(value)?;
-                self.locals.push((&name.text, value));
+                self.frame.locals.push((name.text.clone(), value));
             }
             StmtKind::Assign {
                 component,
@@ -217,18 +246,7 @@ impl<'a> Body<'a> {
                     .set_field(self.entity, id, &field.text, value)
                     .map_err(|e| (field.pos, RuntimeErrorKind::Ecs(e)))?;
             }
-            StmtKind::If {
-                condition,
-                then,
-                otherwise,
-            } => {
-                let body = if self.condition(condition)? {
-                    then
-                } else {
-                    otherwise
-                };
-                self.block(body)?;
-            }
+            StmtKind::If { .. } => unreachable!("lowered to jumps"),
             StmtKind::Emit {
                 event,
                 fields,
@@ -282,7 +300,7 @@ impl<'a> Body<'a> {
             ExprKind::Literal(v) => v.clone(),
             ExprKind::Dt => Value::Float(self.dt),
             ExprKind::Local(name) => {
-                let local = self.locals.iter().find(|(n, _)| n == name);
+                let local = self.frame.locals.iter().find(|(n, _)| n == name);
                 local.expect("checked by compile").1.clone()
             }
             ExprKind::Field { component, field } => self.field(component, field)?,
