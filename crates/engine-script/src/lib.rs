@@ -4,6 +4,7 @@ mod ast;
 mod check;
 mod code;
 mod diagnostic;
+mod fiber;
 mod lexer;
 mod parser;
 mod run;
@@ -13,7 +14,9 @@ use std::collections::BTreeMap;
 use engine_core::{FieldDef, Schema, World};
 
 pub use diagnostic::{Diagnostic, Pos};
-pub use run::{runtime_errors, Program, RuntimeError, RuntimeErrorKind, MAX_PENDING_EVENTS};
+pub use run::{
+    runtime_errors, Program, RuntimeError, RuntimeErrorKind, MAX_PENDING_EVENTS, MAX_STEPS,
+};
 
 /// Compiles a script and registers its components in `world`. Components the
 /// script uses but does not declare must already be registered. On error the
@@ -25,11 +28,6 @@ pub fn compile(src: &str, world: &mut World) -> Result<Program, Vec<Diagnostic>>
     errors.sort_by_key(|e| (e.pos.line, e.pos.column));
     if !errors.is_empty() {
         return Err(errors);
-    }
-    let is_fiber = |r: &&ast::Rule| matches!(r.trigger, ast::Trigger::Fiber);
-    if let Some(fiber) = script.rules.iter().find(is_fiber) {
-        let message = "fibers are not supported yet";
-        return Err(vec![Diagnostic::new(fiber.name.pos, message)]);
     }
     for component in script.components {
         world

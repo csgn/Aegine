@@ -1,4 +1,5 @@
 use crate::ast::{Expr, Stmt, StmtKind};
+use crate::diagnostic::Pos;
 
 /// One step of a rule body. A flat list can stop at any step and go on later.
 #[derive(Clone, PartialEq, Debug)]
@@ -14,6 +15,17 @@ pub(crate) enum Op {
     Wait(Expr),
     /// Stops until the condition is true.
     WaitUntil(Expr),
+}
+
+impl Op {
+    /// Where the op comes from, if it stands for something in the source.
+    pub(crate) fn pos(&self) -> Option<Pos> {
+        match self {
+            Op::Do(stmt) => Some(stmt.pos),
+            Op::JumpIfNot(e, _) | Op::Wait(e) | Op::WaitUntil(e) => Some(e.pos),
+            Op::Jump(_) | Op::KeepLocals(_) => None,
+        }
+    }
 }
 
 pub(crate) fn lower(body: &[Stmt]) -> Vec<Op> {

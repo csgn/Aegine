@@ -9,10 +9,15 @@ use engine_core::{
 use crate::ast::*;
 use crate::code::{lower, Op};
 use crate::diagnostic::Pos;
+use crate::fiber::Fibers;
 
 /// Scripts cannot emit while this many events await the next frame. It keeps
 /// handlers that emit their own event from exhausting memory.
 pub const MAX_PENDING_EVENTS: usize = 10_000;
+
+/// How many steps a body may take without reaching a `wait` or its end. It
+/// keeps loops that never wait from freezing the game.
+pub const MAX_STEPS: usize = 10_000;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum RuntimeErrorKind {
@@ -23,6 +28,8 @@ pub enum RuntimeErrorKind {
     BadEventArgs,
     /// `MAX_PENDING_EVENTS` was reached.
     TooManyEvents,
+    /// The body took `MAX_STEPS` steps without a `wait`.
+    TooManySteps,
     /// The world refused an access, for example because the component's
     /// `Reflect` implementation did.
     Ecs(EcsError),
@@ -70,8 +77,9 @@ impl Program {
                 rule,
                 events: Rc::clone(&events),
             };
+            let mut fibers = Fibers::default();
             schedule.add(&name, move |w: &mut World, c: &mut Commands, dt: f64| {
-                if let Err(failure) = system.step(w, c, dt) {
+                if let Err(failure) = system.step(&mut fibers, w, c, dt) {
                     system.report(w, failure, None);
                 }
             });
@@ -79,27 +87,40 @@ impl Program {
     }
 }
 
-type Failure = (Pos, RuntimeErrorKind);
+pub(crate) type Failure = (Pos, RuntimeErrorKind);
 
 /// A rule as the schedule runs it.
-struct RuleSystem {
+pub(crate) struct RuleSystem {
     script: u32,
     /// Its body was moved to `code`.
     rule: Rule,
-    code: Vec<Op>,
-    events: Rc<BTreeMap<String, Schema>>,
+    pub(crate) code: Vec<Op>,
+    pub(crate) events: Rc<BTreeMap<String, Schema>>,
 }
 
 impl RuleSystem {
     /// Runs one frame. Fails only if the rule cannot run at all.
-    fn step(&self, world: &mut World, commands: &mut Commands, dt: f64) -> Result<(), Failure> {
+    fn step(
+        &self,
+        fibers: &mut Fibers,
+        world: &mut World,
+        commands: &mut Commands,
+        dt: f64,
+    ) -> Result<(), Failure> {
         let with = component_ids(world, &self.rule.with)?;
         let without = component_ids(world, &self.rule.without)?;
-        let Trigger::Event(name) = &self.rule.trigger else {
-            for entity in world.query(&with, &without) {
-                self.run_once(world, commands, dt, entity, None);
+        let name = match &self.rule.trigger {
+            Trigger::Event(name) => name,
+            Trigger::Frame => {
+                for entity in world.query(&with, &without) {
+                    self.run_once(world, commands, dt, entity, None);
+                }
+                return Ok(());
             }
-            return Ok(());
+            Trigger::Fiber => {
+                fibers.step(self, &world.query(&with, &without), world, commands, dt);
+                return Ok(());
+            }
         };
         let schema = &self.events[&name.text];
         let received: Vec<Event> = world.events(&name.text).into_iter().cloned().collect();
@@ -147,7 +168,7 @@ impl RuleSystem {
         }
     }
 
-    fn report(&self, world: &mut World, (pos, kind): Failure, entity: Option<Entity>) {
+    pub(crate) fn report(&self, world: &mut World, (pos, kind): Failure, entity: Option<Entity>) {
         if world.resource::<ErrorLog>().is_none() {
             world.insert_resource(ErrorLog::default());
         }
@@ -187,28 +208,44 @@ fn component_id(world: &World, name: &Name) -> Result<ComponentId, Failure> {
 
 /// How far a body has run for one entity.
 #[derive(Default)]
-struct Frame {
+pub(crate) struct Frame {
     /// Index of the next op.
     at: usize,
     locals: Vec<(String, Value)>,
 }
 
+/// Why a body stopped.
+pub(crate) enum Outcome {
+    Finished,
+    /// `wait` with its number of seconds.
+    Seconds(f64),
+    /// `wait until`, with the index of its op.
+    Until(usize),
+}
+
 /// Access to everything a rule's body can use while it runs for one entity.
-struct Body<'a> {
-    world: &'a mut World,
-    commands: &'a mut Commands,
-    events: &'a BTreeMap<String, Schema>,
+pub(crate) struct Body<'a> {
+    pub(crate) world: &'a mut World,
+    pub(crate) commands: &'a mut Commands,
+    pub(crate) events: &'a BTreeMap<String, Schema>,
     /// Declaration and arguments of the event being handled.
-    event: Option<(&'a Schema, &'a [Value])>,
-    dt: f64,
-    entity: Entity,
-    frame: &'a mut Frame,
+    pub(crate) event: Option<(&'a Schema, &'a [Value])>,
+    pub(crate) dt: f64,
+    pub(crate) entity: Entity,
+    pub(crate) frame: &'a mut Frame,
 }
 
 impl Body<'_> {
-    /// Continues at `frame.at` until the end of `code`.
-    fn run(&mut self, code: &[Op]) -> Result<(), Failure> {
+    /// Continues at `frame.at` until a wait or the end of `code`.
+    pub(crate) fn run(&mut self, code: &[Op]) -> Result<Outcome, Failure> {
+        let mut steps = 0;
+        let mut pos = Pos { line: 1, column: 1 };
         while let Some(op) = code.get(self.frame.at) {
+            pos = op.pos().unwrap_or(pos);
+            if steps == MAX_STEPS {
+                return Err((pos, RuntimeErrorKind::TooManySteps));
+            }
+            steps += 1;
             self.frame.at += 1;
             match op {
                 Op::Do(stmt) => self.stmt(stmt)?,
@@ -219,10 +256,16 @@ impl Body<'_> {
                 }
                 Op::Jump(to) => self.frame.at = *to,
                 Op::KeepLocals(n) => self.frame.locals.truncate(*n),
-                Op::Wait(_) | Op::WaitUntil(_) => unreachable!("rejected by compile"),
+                Op::Wait(seconds) => {
+                    return match self.eval(seconds)? {
+                        Value::Float(v) => Ok(Outcome::Seconds(v)),
+                        _ => Err((seconds.pos, TYPE_MISMATCH)),
+                    };
+                }
+                Op::WaitUntil(_) => return Ok(Outcome::Until(self.frame.at - 1)),
             }
         }
-        Ok(())
+        Ok(Outcome::Finished)
     }
 
     fn stmt(&mut self, stmt: &Stmt) -> Result<(), Failure> {
@@ -291,7 +334,7 @@ impl Body<'_> {
             .map_err(|e| (field.pos, RuntimeErrorKind::Ecs(e)))
     }
 
-    fn condition(&self, e: &Expr) -> Result<bool, Failure> {
+    pub(crate) fn condition(&self, e: &Expr) -> Result<bool, Failure> {
         match self.eval(e)? {
             Value::Bool(v) => Ok(v),
             _ => Err((e.pos, TYPE_MISMATCH)),
