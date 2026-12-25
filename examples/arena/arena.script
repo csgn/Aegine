@@ -1,1 +1,250 @@
-// The rules of the arena.
+// The rules of the arena. Change them, and the game changes while it runs.
+//
+// The page defines these components and draws everything with Position and Body:
+//   Position { x, y }           0, 0 is the middle. The arena is 40 wide, 24 high
+//   Body { kind, radius }       0 player, 1 to 3 enemies, 4 bullet, 5 gem
+//   Health { value, max }
+//   Player { move_x, move_y }   the direction from the keyboard
+//   Game { seed, score, wave, over }
+
+component Velocity { x = 0.0, y = 0.0 }
+component Walk { speed = 7.0 }
+component Gun { delay = 0.25, range = 11.0 }
+component Shield { left = 0.0 }
+component Bullet { damage = 1 }
+component Enemy { speed = 2.5 }
+component Dead {}
+
+event hit { amount = 1 }
+event bite {}
+event collect { amount = 1 }
+event wave_done {}
+event lose {}
+
+// ---- The start ----
+
+// Runs once: the Game has no Waves only in the first frame.
+rule setup for Game without Waves {
+    add Waves { seed = Game.seed }
+    spawn {
+        Player, Position, Body { kind = 0, radius = 0.6 },
+        Health { value = 5, max = 5 }, Walk, Gun, Shield
+    }
+}
+
+// ---- The player ----
+
+rule walk for Player, Position, Body, Walk without Dead {
+    Position.x += Player.move_x * Walk.speed * dt
+    Position.y += Player.move_y * Walk.speed * dt
+    if Position.x > 20.0 - Body.radius { Position.x = 20.0 - Body.radius }
+    if Position.x < Body.radius - 20.0 { Position.x = Body.radius - 20.0 }
+    if Position.y > 12.0 - Body.radius { Position.y = 12.0 - Body.radius }
+    if Position.y < Body.radius - 12.0 { Position.y = Body.radius - 12.0 }
+}
+
+// Shoots at the nearest enemy again and again.
+fiber shoot for Gun, Position without Dead {
+    while true {
+        wait Gun.delay
+        nearest e for Enemy, Position by Position.x, Position.y within Gun.range {
+            let dx = e.Position.x - Position.x
+            let dy = e.Position.y - Position.y
+            let far = sqrt(dx * dx + dy * dy) + 0.001
+            spawn {
+                Bullet, Position { x = Position.x, y = Position.y },
+                Velocity { x = dx / far * 22.0, y = dy / far * 22.0 },
+                Body { kind = 4, radius = 0.18 }
+            }
+        }
+    }
+}
+
+// After a bite, the shield prevents others for a second.
+on bite for Player, Health, Shield without Dead {
+    if Shield.left <= 0.0 {
+        Health.value -= 1
+        Shield.left = 1.0
+        if Health.value <= 0 {
+            add Dead
+            broadcast lose
+        }
+    }
+}
+
+rule shield for Shield {
+    if Shield.left > 0.0 { Shield.left -= dt }
+}
+
+// Every wave you survive gives back one health.
+on wave_done for Player, Health without Dead {
+    if Health.value < Health.max { Health.value += 1 }
+}
+
+// ---- Bullets ----
+
+rule fly for Position, Velocity {
+    Position.x += Velocity.x * dt
+    Position.y += Velocity.y * dt
+}
+
+fiber expire for Bullet {
+    wait 0.8
+    despawn
+}
+
+rule strike for Bullet, Position, Body {
+    nearest e for Enemy, Position, Body by Position.x, Position.y within 1.5 {
+        let dx = e.Position.x - Position.x
+        let dy = e.Position.y - Position.y
+        let reach = e.Body.radius + Body.radius
+        if dx * dx + dy * dy < reach * reach {
+            emit hit { amount = Bullet.damage } to e
+            despawn
+        }
+    }
+}
+
+// ---- Enemies ----
+
+// Straight to the player, equally fast in every direction.
+rule chase for Enemy, Position {
+    nearest p for Player, Position without Dead by Position.x, Position.y {
+        let dx = p.Position.x - Position.x
+        let dy = p.Position.y - Position.y
+        let far = sqrt(dx * dx + dy * dy)
+        if far > 0.5 {
+            Position.x += dx / far * Enemy.speed * dt
+            Position.y += dy / far * Enemy.speed * dt
+        }
+    }
+}
+
+// Enemies push each other away, so that they do not become one.
+rule spread for Enemy, Position, Body {
+    nearest e for Enemy, Position, Body by Position.x, Position.y within 1.6 {
+        let dx = Position.x - e.Position.x
+        let dy = Position.y - e.Position.y
+        let far = sqrt(dx * dx + dy * dy) + 0.001
+        if far < Body.radius + e.Body.radius {
+            Position.x += dx / far * 2.0 * dt
+            Position.y += dy / far * 2.0 * dt
+        }
+    }
+}
+
+rule bite for Enemy, Position, Body {
+    nearest p for Player, Position, Body without Dead by Position.x, Position.y within 2.0 {
+        let dx = p.Position.x - Position.x
+        let dy = p.Position.y - Position.y
+        let reach = p.Body.radius + Body.radius
+        if dx * dx + dy * dy < reach * reach { emit bite to p }
+    }
+}
+
+on hit for Enemy, Health {
+    Health.value -= event.amount
+    if Health.value <= 0 { despawn }
+}
+
+// Whatever removed the enemy, it leaves one gem.
+on end for Enemy, Position {
+    spawn { Gem, Position { x = Position.x, y = Position.y }, Body { kind = 5, radius = 0.25 } }
+}
+
+// ---- Gems ----
+
+behavior Gem { worth = 1, pull = 14.0 } for Position {
+    rule fall_to_player {
+        nearest p for Player, Position without Dead by Position.x, Position.y within 3.5 {
+            let dx = p.Position.x - Position.x
+            let dy = p.Position.y - Position.y
+            let far = sqrt(dx * dx + dy * dy)
+            if far < 0.7 {
+                broadcast collect { amount = Gem.worth }
+                despawn
+            } else {
+                Position.x += dx / far * Gem.pull * dt
+                Position.y += dy / far * Gem.pull * dt
+            }
+        }
+    }
+    fiber fade {
+        wait 10.0
+        despawn
+    }
+}
+
+on collect for Game without Dead {
+    Game.score += event.amount
+}
+
+// ---- Waves ----
+
+// "side" and "along" are new random numbers from 0 to 1 in every frame.
+behavior Waves { seed = 1, side = 0.0, along = 0.0, x = 0.0, y = 0.0, left = 0, alive = 0, haste = 0.0 } for Game {
+    rule roll {
+        Waves.seed = (Waves.seed * 1103515245 + 12345) % 2147483648
+        Waves.side = float(Waves.seed) / 2147483648.0
+        Waves.seed = (Waves.seed * 1103515245 + 12345) % 2147483648
+        Waves.along = float(Waves.seed) / 2147483648.0
+    }
+
+    rule count {
+        Waves.alive = 0
+        each e for Enemy { Waves.alive += 1 }
+    }
+
+    fiber run without Dead {
+        while true {
+            Game.wave += 1
+            wait 1.0
+            Waves.left = 3 + Game.wave * 3
+            Waves.haste = float(Game.wave) * 0.12
+            while Waves.left > 0 {
+                // A place just outside one of the four walls.
+                if Waves.side < 0.25 {
+                    Waves.x = -21.0
+                    Waves.y = Waves.along * 24.0 - 12.0
+                } else if Waves.side < 0.5 {
+                    Waves.x = 21.0
+                    Waves.y = Waves.along * 24.0 - 12.0
+                } else if Waves.side < 0.75 {
+                    Waves.x = Waves.along * 40.0 - 20.0
+                    Waves.y = -13.0
+                } else {
+                    Waves.x = Waves.along * 40.0 - 20.0
+                    Waves.y = 13.0
+                }
+                if Game.wave >= 4 and Waves.left % 5 == 0 {
+                    // Slow and tough
+                    spawn {
+                        Enemy { speed = 1.6 + Waves.haste }, Position { x = Waves.x, y = Waves.y },
+                        Body { kind = 3, radius = 0.95 }, Health { value = 8, max = 8 }
+                    }
+                } else if Game.wave >= 2 and Waves.left % 3 == 0 {
+                    // Fast and weak
+                    spawn {
+                        Enemy { speed = 4.0 + Waves.haste }, Position { x = Waves.x, y = Waves.y },
+                        Body { kind = 2, radius = 0.4 }, Health { value = 1, max = 1 }
+                    }
+                } else {
+                    spawn {
+                        Enemy { speed = 2.3 + Waves.haste }, Position { x = Waves.x, y = Waves.y },
+                        Body { kind = 1, radius = 0.55 }, Health { value = 2, max = 2 }
+                    }
+                }
+                Waves.left -= 1
+                wait 0.4
+            }
+            wait until Waves.alive == 0
+            broadcast wave_done
+            wait 1.0
+        }
+    }
+}
+
+on lose for Game {
+    Game.over = true
+    add Dead
+}
