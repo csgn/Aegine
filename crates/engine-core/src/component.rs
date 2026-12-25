@@ -58,20 +58,20 @@ impl Registry {
     }
 
     /// Replaces the fields of a component that was registered with
-    /// `register_dynamic`. Its columns must be changed as well.
+    /// `register_dynamic`, and returns the old ones. Its columns must be changed
+    /// as well.
     pub(crate) fn redefine(
         &mut self,
         id: ComponentId,
         fields: Vec<FieldDef>,
-    ) -> Result<(), EcsError> {
+    ) -> Result<Vec<FieldDef>, EcsError> {
         if self.by_type.values().any(|&typed| typed == id) {
             return Err(EcsError::NotDynamic);
         }
         let info = self.components.get_mut(id.0 as usize);
         let info = info.ok_or(EcsError::UnknownComponent)?;
         check_fields(&fields)?;
-        info.schema.fields = fields;
-        Ok(())
+        Ok(std::mem::replace(&mut info.schema.fields, fields))
     }
 
     /// The schemas of all components, in the order they were registered.

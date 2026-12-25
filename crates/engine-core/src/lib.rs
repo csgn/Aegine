@@ -12,6 +12,7 @@ mod resource;
 mod schedule;
 mod storage;
 mod value;
+mod watch;
 mod world;
 
 pub use command::{Commands, ComponentInit};
@@ -22,4 +23,5 @@ pub use event::Event;
 pub use schedule::{Schedule, System};
 pub use storage::Column;
 pub use value::{EcsError, FieldDef, FieldType, Reflect, Schema, Value};
+pub use watch::{LastValues, Left, WatchId};
 pub use world::World;

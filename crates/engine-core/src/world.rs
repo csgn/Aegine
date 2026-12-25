@@ -4,8 +4,9 @@ use crate::component::{ComponentId, Registry};
 use crate::entity::{Entities, Entity};
 use crate::event::{Event, Events};
 use crate::resource::Resources;
-use crate::storage::{Archetype, Column, DynColumn, TypedColumn};
+use crate::storage::{Archetype, Column, DynColumn, Redefinition, TypedColumn};
 use crate::value::{EcsError, FieldDef, Reflect, Value};
+use crate::watch::{Left, WatchId, Watches};
 
 #[derive(Clone, Copy)]
 struct Location {
@@ -32,6 +33,7 @@ pub struct World {
     max_archetypes: usize,
     resources: Resources,
     events: Events,
+    watches: Watches,
 }
 
 impl Default for World {
@@ -50,12 +52,14 @@ impl World {
                 key: Vec::new(),
                 columns: Vec::new(),
                 entities: Vec::new(),
+                watches: Vec::new(),
             }],
             by_key: BTreeMap::from([(Vec::new(), EMPTY)]),
             free_archetypes: Vec::new(),
             max_archetypes: MIN_ARCHETYPES,
             resources: Resources::default(),
             events: Events::default(),
+            watches: Watches::default(),
         }
     }
 
@@ -67,6 +71,7 @@ impl World {
             row: empty.entities.len(),
         };
         empty.entities.push(e);
+        self.watches.enter(e, &empty.watches);
         let index = e.index as usize;
         if index == self.locations.len() {
             self.locations.push(location);
@@ -78,7 +83,10 @@ impl World {
 
     pub fn despawn(&mut self, e: Entity) -> Result<(), EcsError> {
         let at = self.locate(e)?;
-        if let Some(moved) = self.archetypes[at.archetype].remove_row(at.row) {
+        let archetype = &mut self.archetypes[at.archetype];
+        self.watches
+            .leave(e, archetype, at.row, None, &self.registry);
+        if let Some(moved) = archetype.remove_row(at.row) {
             self.locations[moved.index as usize] = at;
         }
         self.entities.free(e);
@@ -186,15 +194,16 @@ impl World {
     /// Do not use this for components that scripts use, because the scripts would
     /// access the wrong fields. Edit the declaration and load the script again.
     pub fn redefine(&mut self, c: ComponentId, fields: Vec<FieldDef>) -> Result<(), EcsError> {
-        self.registry.redefine(c, fields)?;
-        let fields = &self.registry.schema(c).fields;
+        let old = self.registry.redefine(c, fields)?;
+        let change = Redefinition::new(&old, &self.registry.schema(c).fields);
         for archetype in &mut self.archetypes {
             if let Some(column) = archetype.column_mut(c) {
                 let column = column.as_any_mut().downcast_mut::<DynColumn>();
                 let column = column.expect("the registry knows it is dynamic");
-                column.redefine(fields);
+                column.redefine(&change);
             }
         }
+        self.watches.redefine(c, &change);
         Ok(())
     }
 
@@ -208,6 +217,58 @@ impl World {
             .collect();
         found.sort_unstable();
         found
+    }
+
+    /// Starts to record which entities enter and leave a filter, whoever changes
+    /// them. Entities that match already count as entered. An entity that enters
+    /// and leaves before it is taken, or the other way round, is not recorded.
+    ///
+    /// `keep_values` saves the last values of the components in `with`. Call
+    /// `unwatch` when the records are no longer read, because they use memory.
+    pub fn watch(
+        &mut self,
+        with: &[ComponentId],
+        without: &[ComponentId],
+        keep_values: bool,
+    ) -> WatchId {
+        let matching = self.query(with, without);
+        let id = self.watches.add(with, without, keep_values, matching);
+        self.update_watched_archetypes();
+        id
+    }
+
+    pub fn unwatch(&mut self, id: WatchId) {
+        self.watches.remove(id);
+        self.update_watched_archetypes();
+    }
+
+    fn update_watched_archetypes(&mut self) {
+        for archetype in &mut self.archetypes {
+            archetype.watches = self.watches.matching(&archetype.key);
+        }
+    }
+
+    /// Entities that entered since the last call, in id order.
+    pub fn take_entered(&mut self, id: WatchId) -> Vec<Entity> {
+        self.watches.take_entered(id)
+    }
+
+    /// Takes the entity with the lowest id of those that left. An entity that
+    /// enters again before it is taken no longer counts.
+    pub fn pop_left(&mut self, id: WatchId) -> Option<Left> {
+        self.watches.pop_left(id)
+    }
+
+    /// Forgets the entities that left a filter whose watch keeps values, so that
+    /// `on end` rules do not run for them. Use it after clearing a scene.
+    pub fn forget_ended(&mut self) {
+        self.watches.forget_ended();
+    }
+
+    /// How many filters are watched.
+    #[doc(hidden)]
+    pub fn watch_count(&self) -> usize {
+        self.watches.len()
     }
 
     /// `None` if `e` is dead, lacks the component, or `T` is not registered.
@@ -300,6 +361,13 @@ impl World {
             .archetypes
             .get_disjoint_mut([from.archetype, to])
             .expect("source and target archetypes are distinct");
+        if src.watches != dst.watches {
+            self.watches
+                .leave(e, src, from.row, Some(dst), &self.registry);
+            let new = dst.watches.iter();
+            let new = new.filter(|id| src.watches.binary_search(id).is_err());
+            self.watches.enter(e, &new.copied().collect::<Vec<_>>());
+        }
         let moved = src.move_row(from.row, dst);
         let row = dst.entities.len() - 1;
         if let Some(moved) = moved {
@@ -318,6 +386,7 @@ impl World {
         let archetype = Archetype {
             columns: key.iter().map(|&c| self.registry.new_column(c)).collect(),
             entities: Vec::new(),
+            watches: self.watches.matching(&key),
             key: key.clone(),
         };
         let i = if let Some(i) = self.free_archetypes.pop() {
@@ -343,6 +412,7 @@ impl World {
                     key: Vec::new(),
                     columns: Vec::new(),
                     entities: Vec::new(),
+                    watches: Vec::new(),
                 };
                 free.push(i);
             }

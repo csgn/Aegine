@@ -3,6 +3,7 @@ use std::any::Any;
 use crate::component::ComponentId;
 use crate::entity::Entity;
 use crate::value::{EcsError, FieldDef, Reflect, Value};
+use crate::watch::WatchId;
 
 /// One component's values for every row of an archetype.
 ///
@@ -29,6 +30,41 @@ pub trait Column {
 }
 
 const COLUMN_MISMATCH: &str = "move_to between columns of different components";
+
+/// A change to a component's fields. Values move to the field with the same name
+/// and type, unless they are still the old default.
+pub(crate) struct Redefinition<'a> {
+    old: &'a [FieldDef],
+    new: &'a [FieldDef],
+    /// For each new field, the index of the old one that its values come from.
+    sources: Vec<Option<usize>>,
+}
+
+impl Redefinition<'_> {
+    pub(crate) fn new<'a>(old: &'a [FieldDef], new: &'a [FieldDef]) -> Redefinition<'a> {
+        let same = |f: &FieldDef| {
+            let same = |o: &FieldDef| o.name == f.name && o.default.ty() == f.default.ty();
+            old.iter().position(same)
+        };
+        Redefinition {
+            old,
+            new,
+            sources: new.iter().map(same).collect(),
+        }
+    }
+
+    pub(crate) fn apply(&self, row: &mut Vec<Value>) {
+        let values = self
+            .new
+            .iter()
+            .zip(&self.sources)
+            .map(|(f, source)| match *source {
+                Some(i) if row[i] != self.old[i].default => row[i].clone(),
+                _ => f.default.clone(),
+            });
+        *row = values.collect();
+    }
+}
 
 /// Column of a component compiled in Rust.
 pub(crate) struct TypedColumn<T> {
@@ -95,25 +131,11 @@ impl DynColumn {
         self.fields.iter().position(|f| f.name == field)
     }
 
-    /// Changes the fields. Values move to the field with the same name and type,
-    /// unless they are still the old default.
-    pub(crate) fn redefine(&mut self, fields: &[FieldDef]) {
-        let kept = |f: &FieldDef| {
-            let i = self.field_index(&f.name)?;
-            (self.fields[i].default.ty() == f.default.ty()).then_some(i)
-        };
-        let sources: Vec<_> = fields.iter().map(kept).collect();
+    pub(crate) fn redefine(&mut self, change: &Redefinition) {
         for row in &mut self.rows {
-            let values = fields
-                .iter()
-                .zip(&sources)
-                .map(|(f, source)| match *source {
-                    Some(i) if row[i] != self.fields[i].default => row[i].clone(),
-                    _ => f.default.clone(),
-                });
-            *row = values.collect();
+            change.apply(row);
         }
-        self.fields = fields.to_vec();
+        self.fields = change.new.to_vec();
     }
 }
 
@@ -177,6 +199,8 @@ pub(crate) struct Archetype {
     pub(crate) key: Vec<ComponentId>,
     pub(crate) columns: Vec<Box<dyn Column>>,
     pub(crate) entities: Vec<Entity>,
+    /// The watched filters that these entities match, sorted.
+    pub(crate) watches: Vec<WatchId>,
 }
 
 impl Archetype {
