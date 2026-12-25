@@ -1,0 +1,270 @@
+# Aegine Engine Architecture
+
+Aegine is a headless game engine core written in Rust. It stores game state, runs game rules in fixed steps, and lets you write those rules in a small scripting language. It has no renderer, audio, input or window code: a host program supplies those and calls the engine once per frame.
+
+This document explains how the parts fit together. For the exact language rules, see the [language definition](superpowers/plans/2026-12-25-engine-script-phase-2.md) and its [fiber and behavior additions](superpowers/plans/2026-12-25-engine-fibers-behaviors-phase-3.md) (both in Turkish).
+
+## Overview
+
+```mermaid
+flowchart TD
+    Host["Host program"]
+    Script["engine-script<br/>compiles and runs scripts"]
+    Core["engine-core<br/>entities, components, events, schedule"]
+    Derive["engine-derive<br/>derive(Reflect) macro"]
+    Host -->|"compile, install"| Script
+    Host -->|"spawn, emit, step"| Core
+    Script -->|"registers components,<br/>adds systems"| Core
+    Core -->|"re-exports"| Derive
+```
+
+| Crate | Responsibility |
+|---|---|
+| `engine-core` | The world and everything in it. It does not know that scripts exist. |
+| `engine-script` | Turns script text into systems that run on the core. |
+| `engine-derive` | Generates the `Reflect` code for Rust components. Use it through `engine-core`. |
+
+Three principles shape the design:
+
+- **Deterministic.** The same input gives the same result. The engine is single-threaded, never reads a clock, and processes entities in id order.
+- **One data model.** Components written in Rust and components declared in a script share one schema, so rules, tools and inspection treat them alike.
+- **Scripts cannot take the host down.** A bad script is rejected at compile time or reported at run time. Limits stop runaway scripts.
+
+## Core concepts
+
+| Concept | What it is |
+|---|---|
+| **Entity** | An id with no data of its own. It has an `index` and a `generation`. |
+| **Component** | A named set of fields attached to an entity, such as `Position { x }`. Fields are `Float`, `Int`, `Bool` or `Str`. |
+| **World** | Holds all entities, components, resources and events. |
+| **Resource** | A single global value, looked up by its Rust type. |
+| **Event** | A message with a name, arguments and an optional source entity. |
+| **System** | A function that runs once per frame. |
+| **Schedule** | The ordered list of systems. |
+| **Commands** | A queue of changes, such as spawning or removing, that are applied after a system ends. |
+
+When an entity is despawned, its index can be reused, but with a new generation. An old id therefore never refers to the new entity; using it returns `DeadEntity`.
+
+## How data is stored
+
+Entities with exactly the same set of components share an **archetype**. An archetype is a table with one column per component and one row per entity.
+
+```mermaid
+flowchart LR
+    subgraph A1["Archetype: Position, Velocity"]
+        T1["row 0: entity 0<br/>row 1: entity 3"]
+    end
+    subgraph A2["Archetype: Position, Velocity, Dead"]
+        T2["row 0: entity 1"]
+    end
+    T1 -->|"add Dead to entity 3"| T2
+    T2 -->|"remove Dead from entity 1"| T1
+```
+
+- **Queries are cheap.** Finding every entity with `Position` but without `Dead` means checking archetypes, not individual entities.
+- **Adding or removing a component moves the entity** to another archetype. Its existing values move with it.
+- **Unused archetypes are freed**, so entities that change often do not leave empty tables behind.
+
+A column comes in two forms behind one `Column` trait: typed for Rust components, and dynamic for components declared at run time.
+
+## What happens in a frame
+
+The host calls `schedule.step(&mut world, dt)`. `dt` is the frame's length in seconds.
+
+```mermaid
+sequenceDiagram
+    participant Host
+    participant Schedule
+    participant World
+    participant System
+    Host->>Schedule: step(world, dt)
+    Schedule->>World: swap_events()
+    Note over World: Last frame's events become readable
+    loop each system, in the order added
+        Schedule->>System: run(world, commands, dt)
+        System->>World: read and write fields
+        System-->>World: emit events, readable next frame
+        Schedule->>World: apply queued commands
+    end
+    Schedule-->>Host: done
+```
+
+The timing of a change depends on its kind:
+
+| Change | When it becomes visible |
+|---|---|
+| Writing a field | Immediately |
+| Adding or removing a component, spawning, despawning through `Commands` | After the current system ends |
+| Emitting an event | In the next frame, for that one frame only |
+
+## Scripts
+
+A script declares components, events and rules. Types are inferred from default values, so `0` is an `Int` and `0.0` is a `Float`.
+
+```
+component Position { x = 0.0 }
+component Health { value = 100 }
+component Dead {}
+event hit { amount = 1 }
+
+rule drift for Position without Dead {
+    Position.x += 2.0 * dt
+}
+
+on hit for Health without Dead {
+    Health.value -= event.amount
+    if Health.value <= 0 { add Dead }
+}
+
+behavior Regen { delay = 0.5, amount = 5 } for Health {
+    fiber heal without Dead {
+        while Health.value < 100 {
+            wait Regen.delay
+            Health.value += Regen.amount
+        }
+    }
+}
+```
+
+| Construct | When its body runs |
+|---|---|
+| `rule` | Every frame, for each entity that matches its filter |
+| `on` | For each event with that name. An event with a source reaches only that entity; one without a source reaches every match |
+| `fiber` | Starts once when an entity begins to match, and can pause with `wait` |
+| `behavior` | Groups a component with its rules. `add Regen` attaches the behavior, `remove Regen` detaches it |
+
+### From text to systems
+
+```mermaid
+flowchart TD
+    Text["Script text"] --> Lexer
+    Lexer -->|tokens| Parser
+    Parser -->|syntax tree| Checker
+    Checker -->|valid| Register["Register components"]
+    Register --> Program
+    Program -->|install| Systems["One system per rule"]
+    Lexer -->|error| Diag["Diagnostics<br/>line:column: message"]
+    Parser -->|error| Diag
+    Checker -->|errors| Diag
+```
+
+`compile` checks names and types before it changes anything, so a script with errors leaves the world untouched. The parser stops at the first syntax error; the checker reports every error it finds.
+
+On `install`, each rule body becomes a flat list of steps. Because a body is a list with a current position, a fiber can stop at a `wait` and continue there in a later frame.
+
+### Life of a fiber
+
+Each matching entity has its own copy of the fiber.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Running: entity starts to match
+    Running --> Waiting: wait
+    Waiting --> Running: time is up or condition is true
+    Running --> Ended: body ends or fails
+    Waiting --> [*]: entity stops matching
+    Ended --> [*]: entity stops matching
+```
+
+There is no start or stop command. An entity that leaves the filter and enters it again starts the fiber from the beginning.
+
+## Errors and limits
+
+| Kind | Where it shows up |
+|---|---|
+| Mistakes in a script | `compile` returns a list of `Diagnostic` |
+| Errors while a rule runs, such as division by zero | `runtime_errors(&world)`. Repeats are counted, not listed again |
+| Wrong use of the Rust API | An `EcsError` result. `Commands::apply` panics instead, except when the target entity is dead or lacks the component |
+
+A runtime error stops the rule for that one entity in that frame. A fiber that fails ends, and does not restart until the entity leaves and re-enters its filter.
+
+These limits apply to scripts only. Going over one is reported as a runtime error:
+
+| Limit | Value | Applies to |
+|---|---|---|
+| `MAX_STEPS` | 10,000 | One run of a body, up to its next `wait` |
+| `MAX_FRAME_STEPS` | 2,000,000 | One rule in one frame |
+| `MAX_FRAME_COMMANDS` | 1,000,000 | Changes queued by one rule in one frame |
+| `MAX_PENDING_EVENTS` | 10,000 | Events waiting for the next frame |
+| `MAX_ENTITIES` | 100,000 | Living entities, when a script spawns |
+
+The limits are per rule, so many heavy rules together can still make a frame slow.
+
+## Using the engine
+
+```rust
+use engine_core::{Event, Reflect, Schedule, Value, World};
+use engine_script::{compile, runtime_errors};
+
+#[derive(Reflect, Default)]
+struct Health {
+    value: i64,
+}
+
+fn main() {
+    let mut world = World::new();
+    let mut schedule = Schedule::default();
+
+    // Rust components must be registered before a script uses them.
+    let health = world.registry.register::<Health>().unwrap();
+    let script = "
+        event hit { amount = 1 }
+        on hit for Health { Health.value -= event.amount }
+    ";
+    match compile(script, &mut world) {
+        Ok(program) => program.install(&mut schedule),
+        Err(errors) => {
+            for e in errors {
+                eprintln!("{e}");
+            }
+            return;
+        }
+    }
+
+    let player = world.spawn();
+    world.add(player, health).unwrap();
+    world.get_mut::<Health>(player).unwrap().value = 100;
+
+    world.emit(Event {
+        name: "hit".into(),
+        args: vec![Value::Int(30)],
+        source: Some(player),
+    });
+    schedule.step(&mut world, 1.0 / 60.0);
+
+    assert_eq!(world.get::<Health>(player).unwrap().value, 70);
+    assert!(runtime_errors(&world).is_empty());
+    println!("{}", world.dump()); // Every entity and component as JSON
+}
+```
+
+Run a schedule only with the world its scripts were compiled for.
+
+## Where to find things
+
+| File | Contents |
+|---|---|
+| `engine-core/src/world.rs` | `World`: entities, queries, component access |
+| `engine-core/src/storage.rs` | Archetypes and columns |
+| `engine-core/src/component.rs` | Component registry |
+| `engine-core/src/value.rs` | `Value`, `Schema`, `Reflect`, `EcsError` |
+| `engine-core/src/schedule.rs`, `command.rs`, `event.rs` | Frame loop, queued changes, events |
+| `engine-core/src/inspect.rs` | `World::dump` |
+| `engine-script/src/lexer.rs`, `parser.rs`, `check.rs` | Script front end |
+| `engine-script/src/code.rs`, `run.rs`, `fiber.rs` | Script execution |
+
+All paths are under `crates/`. Tests in each crate's `tests/` folder double as usage examples; `engine-script/tests/game.rs` runs complete scenarios.
+
+To check a change:
+
+```sh
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo build -p engine-script --target wasm32-unknown-unknown
+```
+
+## Not supported yet
+
+- Scripts cannot refer to another entity, so targeting and collision responses need Rust code.
+- Scripts cannot be reloaded while running, and fiber progress cannot be saved.
+- An MCP bridge for external tools is planned as the next phase.

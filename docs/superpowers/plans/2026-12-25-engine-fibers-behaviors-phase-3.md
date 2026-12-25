@@ -79,15 +79,17 @@ Yeni ayrılmış sözcükler: `fiber behavior spawn wait until while`.
 ### Bekleme
 
 - Her `wait` en az bir kare bekletir. Koşul veya süre ilk kez sonraki karede denetlenir.
-- `wait S`: `S` Float saniyedir. Kalan süre her karede `dt` azalır; `1e-9` veya altına inince fiber o karede sürer.
-- Devam ederken kalan süre (sıfır veya eksi) bir sonraki `wait S`'e eklenir: `kalan = max(S + artan, 0.0)`. Böylece döngüdeki beklemeler kaymaz. Artan, `wait until` ile sıfırlanır.
+- `wait S`: `S` Float saniyedir. Kalan süre her karede `dt` azalır; toleransa (bekleme süresinin `1e-9` katı, `1e-9` ile `1e-3` saniye arasında) veya altına inince fiber o karede sürer.
+- Devam ederken kalan süre (sıfır veya eksi) bir sonraki `wait S`'e eklenir: `kalan = max(S + artan, 0.0)`. Böylece döngüdeki beklemeler kaymaz. Tek karede `S`'ten uzun aşım telafi edilmez; uzun bir takılmadan sonra birikmiş tekrarlar peş peşe çalışmaz. Artan, `wait until` ile sıfırlanır.
 - NaN ve eksi süre `0.0` sayılır (`f64::max`).
 - `wait until K`: `K` Bool'dur, her karede yeniden değerlendirilir.
 
 ### Sınırlar ve hatalar
 
 - Bir gövde `wait` veya bitişe ulaşmadan `MAX_STEPS` işlem yürütürse: `RuntimeErrorKind::TooManySteps`; gövde durur.
-- Bir kural veya fiber sistemi tek karede, tüm nesneler ve olaylar toplamında `MAX_FRAME_STEPS = 2_000_000` işleme ulaşırsa: `RuntimeErrorKind::TooManyFrameSteps`; sistem o karedeki kalan işini atlar. Her gövde çalıştırması bir işlem daha sayılır. (Uygulama sırasında eklendi: çok olay × çok nesne motoru donduruyordu.)
+- Bir kural veya fiber sistemi tek karede, tüm nesneler ve olaylar toplamında `MAX_FRAME_STEPS = 2_000_000` işleme ulaşırsa: `RuntimeErrorKind::TooManyFrameSteps`; sistem o karedeki kalan işini atlar; bekleyen fiber'ların süresi yine de işler. Her deyim ve ifadenin her parçası bir işlemdir. Her gövde çalıştırması bir işlem daha sayılır. (Uygulama sırasında eklendi: çok olay × çok nesne motoru donduruyordu.)
+- Bir sistem tek karede `MAX_FRAME_COMMANDS = 1_000_000` birimden çok yapısal değişiklik kuyruğa alırsa: `RuntimeErrorKind::TooManyCommands`; gövde durur. Komut, bileşen ve alan birer birimdir; uzun dizeler daha çok sayılır.
+- Rust bileşeni `add` veya `spawn` değerini reddederse deyimin konumunda `RuntimeErrorKind::Ecs` kaydedilir; komutun kalanı atlanır.
 - `spawn` anında yaşayan nesneler ile aynı kuyruktaki `spawn`'ların toplamı `MAX_ENTITIES` ise: `RuntimeErrorKind::TooManyEntities`; gövde durur.
 
 ### `add` ve `spawn`
