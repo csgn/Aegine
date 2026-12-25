@@ -308,6 +308,7 @@ impl Parser {
 
     fn script(&mut self) -> Result<Script, Diagnostic> {
         let mut script = Script {
+            required: Vec::new(),
             components: Vec::new(),
             events: Vec::new(),
             rules: Vec::new(),
@@ -360,6 +361,7 @@ impl Parser {
         if self.eat("for") {
             with.extend(self.names()?);
         }
+        script.required.extend_from_slice(&with[1..]);
         script.components.push(component);
         self.expect("{")?;
         while let Some(rule) = self.rule(Some(&with))? {

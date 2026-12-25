@@ -16,7 +16,8 @@ use crate::fiber::Fibers;
 /// handlers that emit their own event from exhausting memory.
 pub const MAX_PENDING_EVENTS: usize = 10_000;
 
-/// How many steps a body may take without reaching a `wait` or its end. It
+/// How many steps a body may take without reaching a `wait` or its end. Each
+/// statement is a step, and so is each part of an expression. The limit
 /// keeps loops that never wait from freezing the game.
 pub const MAX_STEPS: usize = 10_000;
 
@@ -24,6 +25,11 @@ pub const MAX_STEPS: usize = 10_000;
 /// Each run of its body counts as one more. The rule skips the rest of its work
 /// in that frame.
 pub const MAX_FRAME_STEPS: usize = 2_000_000;
+
+/// How much one rule may queue in a frame with `add`, `remove`, `despawn` and
+/// `spawn`. Each command, component and field counts as one, and long strings
+/// count as more.
+pub const MAX_FRAME_COMMANDS: usize = 1_000_000;
 
 /// Scripts cannot spawn while this many entities are alive or about to be.
 pub const MAX_ENTITIES: usize = 100_000;
@@ -39,6 +45,8 @@ pub enum RuntimeErrorKind {
     TooManyEvents,
     /// `MAX_ENTITIES` was reached.
     TooManyEntities,
+    /// The rule queued `MAX_FRAME_COMMANDS` changes in one frame.
+    TooManyCommands,
     /// The body took `MAX_STEPS` steps without a `wait`.
     TooManySteps,
     /// The rule took `MAX_FRAME_STEPS` steps in one frame.
@@ -84,17 +92,17 @@ impl Program {
         let events = Rc::new(self.events);
         for mut rule in self.rules {
             let name = rule.name.text.clone();
+            let code = lower(&std::mem::take(&mut rule.body));
             let system = RuleSystem {
                 script: self.script,
-                code: lower(&std::mem::take(&mut rule.body)),
+                costs: code.iter().map(Op::cost).collect(),
+                code,
                 rule,
                 events: Rc::clone(&events),
             };
             let mut fibers = Fibers::default();
             schedule.add(&name, move |w: &mut World, c: &mut Commands, dt: f64| {
-                if let Err(failure) = system.step(&mut fibers, w, c, dt) {
-                    system.report(w, failure, None);
-                }
+                system.step(&mut fibers, w, c, dt);
             });
         }
     }
@@ -102,37 +110,65 @@ impl Program {
 
 pub(crate) type Failure = (Pos, RuntimeErrorKind);
 
+/// What a rule has used up in the current frame.
+#[derive(Default)]
+pub(crate) struct Usage {
+    pub(crate) steps: usize,
+    commands: usize,
+    /// Where each queued command comes from.
+    queued: Vec<Pos>,
+}
+
 /// A rule as the schedule runs it.
 pub(crate) struct RuleSystem {
     script: u32,
     /// Its body was moved to `code`.
     rule: Rule,
     pub(crate) code: Vec<Op>,
+    /// How many steps each op counts as.
+    pub(crate) costs: Vec<usize>,
     pub(crate) events: Rc<BTreeMap<String, Schema>>,
 }
 
 impl RuleSystem {
-    /// Runs one frame. Fails only if the rule cannot run at all.
-    fn step(
+    /// Runs one frame.
+    fn step(&self, fibers: &mut Fibers, world: &mut World, commands: &mut Commands, dt: f64) {
+        let mut usage = Usage::default();
+        if let Err(failure) = self.run(fibers, world, commands, dt, &mut usage) {
+            self.report(world, failure, None);
+        }
+        // Not left to the schedule: a Rust component may refuse a value, and a
+        // script must not cause a panic.
+        let mut refused = Vec::new();
+        commands.apply_with(world, |i, e, error| refused.push((i, e, error)));
+        for (i, e, error) in refused {
+            let pos = usage.queued.get(i).copied().unwrap_or(self.rule.name.pos);
+            self.report(world, (pos, RuntimeErrorKind::Ecs(error)), Some(e));
+        }
+    }
+
+    /// Fails only if the rule cannot run or must stop for this frame.
+    fn run(
         &self,
         fibers: &mut Fibers,
         world: &mut World,
         commands: &mut Commands,
         dt: f64,
+        usage: &mut Usage,
     ) -> Result<(), Failure> {
         let with = component_ids(world, &self.rule.with)?;
         let without = component_ids(world, &self.rule.without)?;
-        let mut steps = 0;
         let name = match &self.rule.trigger {
             Trigger::Event(name) => name,
             Trigger::Frame => {
                 for entity in world.query(&with, &without) {
-                    self.run_once(world, commands, dt, entity, None, &mut steps)?;
+                    self.run_once(world, commands, dt, entity, None, usage)?;
                 }
                 return Ok(());
             }
             Trigger::Fiber => {
-                return fibers.step(self, &world.query(&with, &without), world, commands, dt);
+                let matching = world.query(&with, &without);
+                return fibers.step(self, &matching, world, commands, dt, usage);
             }
         };
         let schema = &self.events[&name.text];
@@ -153,15 +189,15 @@ impl RuleSystem {
             });
             for entity in targets {
                 let event = Some((schema, event.args.as_slice()));
-                self.run_once(world, commands, dt, entity, event, &mut steps)?;
+                self.run_once(world, commands, dt, entity, event, usage)?;
             }
         }
         Ok(())
     }
 
     /// Fails if the rule has used up its steps for this frame.
-    pub(crate) fn check_steps(&self, steps: usize) -> Result<(), Failure> {
-        if steps >= MAX_FRAME_STEPS {
+    pub(crate) fn check_steps(&self, usage: &Usage) -> Result<(), Failure> {
+        if usage.steps >= MAX_FRAME_STEPS {
             return Err((self.rule.name.pos, RuntimeErrorKind::TooManyFrameSteps));
         }
         Ok(())
@@ -176,9 +212,9 @@ impl RuleSystem {
         dt: f64,
         entity: Entity,
         event: Option<(&Schema, &[Value])>,
-        steps: &mut usize,
+        usage: &mut Usage,
     ) -> Result<(), Failure> {
-        self.check_steps(*steps)?;
+        self.check_steps(usage)?;
         let mut body = Body {
             world,
             commands,
@@ -187,9 +223,9 @@ impl RuleSystem {
             dt,
             entity,
             frame: &mut Frame::default(),
-            steps,
+            usage,
         };
-        if let Err(failure) = body.run(&self.code) {
+        if let Err(failure) = body.run(self) {
             self.report(world, failure, Some(entity));
         }
         Ok(())
@@ -260,22 +296,21 @@ pub(crate) struct Body<'a> {
     pub(crate) dt: f64,
     pub(crate) entity: Entity,
     pub(crate) frame: &'a mut Frame,
-    /// Steps the rule has taken in this frame.
-    pub(crate) steps: &'a mut usize,
+    pub(crate) usage: &'a mut Usage,
 }
 
 impl Body<'_> {
-    /// Continues at `frame.at` until a wait or the end of `code`.
-    pub(crate) fn run(&mut self, code: &[Op]) -> Result<Outcome, Failure> {
-        *self.steps += 1;
-        let limit = *self.steps + MAX_STEPS;
+    /// Continues at `frame.at` until a wait or the end of the body.
+    pub(crate) fn run(&mut self, system: &RuleSystem) -> Result<Outcome, Failure> {
+        self.usage.steps += 1;
+        let limit = self.usage.steps + MAX_STEPS;
         let mut pos = Pos { line: 1, column: 1 };
-        while let Some(op) = code.get(self.frame.at) {
+        while let Some(op) = system.code.get(self.frame.at) {
             pos = op.pos().unwrap_or(pos);
-            if *self.steps == limit {
+            if self.usage.steps >= limit {
                 return Err((pos, RuntimeErrorKind::TooManySteps));
             }
-            *self.steps += 1;
+            self.usage.steps += system.costs[self.frame.at];
             self.frame.at += 1;
             match op {
                 Op::Do(stmt) => self.stmt(stmt)?,
@@ -346,22 +381,39 @@ impl Body<'_> {
             }
             StmtKind::Add(init) => {
                 let (component, fields) = self.init(init)?;
+                self.queue(stmt.pos, 1 + weight(&fields))?;
                 self.commands.add_with(self.entity, component, fields);
             }
             StmtKind::Spawn(components) => {
                 let components = components.iter().map(|init| self.init(init));
-                let components = components.collect::<Result<_, _>>()?;
+                let components: Vec<ComponentInit> = components.collect::<Result<_, _>>()?;
                 if self.world.entity_count() + self.commands.pending_spawns() >= MAX_ENTITIES {
                     return Err((stmt.pos, RuntimeErrorKind::TooManyEntities));
                 }
+                let fields = components.iter().map(|(_, fields)| 1 + weight(fields));
+                self.queue(stmt.pos, 1 + fields.sum::<usize>())?;
                 self.commands.spawn(components);
             }
             StmtKind::Remove(name) => {
                 let id = component_id(self.world, name)?;
+                self.queue(stmt.pos, 1)?;
                 self.commands.remove(self.entity, id);
             }
-            StmtKind::Despawn => self.commands.despawn(self.entity),
+            StmtKind::Despawn => {
+                self.queue(stmt.pos, 1)?;
+                self.commands.despawn(self.entity);
+            }
         }
+        Ok(())
+    }
+
+    /// Must come right before each command.
+    fn queue(&mut self, pos: Pos, weight: usize) -> Result<(), Failure> {
+        if self.usage.commands + weight > MAX_FRAME_COMMANDS {
+            return Err((pos, RuntimeErrorKind::TooManyCommands));
+        }
+        self.usage.commands += weight;
+        self.usage.queued.push(pos);
         Ok(())
     }
 
@@ -429,6 +481,14 @@ impl Body<'_> {
             }
         })
     }
+}
+
+fn weight(fields: &[(String, Value)]) -> usize {
+    let weights = fields.iter().map(|(_, v)| match v {
+        Value::Str(s) => 1 + s.len() / 64,
+        _ => 1,
+    });
+    weights.sum()
 }
 
 fn field_index(schema: &Schema, field: &Name) -> usize {

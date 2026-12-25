@@ -1,4 +1,4 @@
-use crate::ast::{Expr, Stmt, StmtKind};
+use crate::ast::{Expr, Name, Stmt, StmtKind};
 use crate::diagnostic::Pos;
 
 /// One step of a rule body. A flat list can stop at any step and go on later.
@@ -24,6 +24,24 @@ impl Op {
             Op::Do(stmt) => Some(stmt.pos),
             Op::JumpIfNot(e, _) | Op::Wait(e) | Op::WaitUntil(e) => Some(e.pos),
             Op::Jump(_) | Op::KeepLocals(_) => None,
+        }
+    }
+
+    /// How many steps the op counts as: one, plus its expressions.
+    pub(crate) fn cost(&self) -> usize {
+        let fields = |fields: &[(Name, Expr)]| fields.iter().map(|(_, e)| e.cost()).sum();
+        1 + match self {
+            Op::JumpIfNot(e, _) | Op::Wait(e) | Op::WaitUntil(e) => e.cost(),
+            Op::Jump(_) | Op::KeepLocals(_) => 0,
+            Op::Do(stmt) => match &stmt.kind {
+                StmtKind::Let { value, .. } | StmtKind::Assign { value, .. } => value.cost(),
+                StmtKind::Emit { fields: f, .. } => fields(f),
+                StmtKind::Add(init) => fields(&init.fields),
+                StmtKind::Spawn(components) => {
+                    components.iter().map(|init| 1 + fields(&init.fields)).sum()
+                }
+                _ => 0,
+            },
         }
     }
 }

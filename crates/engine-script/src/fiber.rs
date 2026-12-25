@@ -3,11 +3,7 @@ use std::collections::BTreeMap;
 use engine_core::{Commands, Entity, World};
 
 use crate::code::Op;
-use crate::run::{Body, Failure, Frame, Outcome, RuleSystem};
-
-/// A wait this close to its end is over. Repeatedly subtracting `dt` would
-/// otherwise make some waits one frame too long.
-const EPSILON: f64 = 1e-9;
+use crate::run::{Body, Failure, Frame, Outcome, RuleSystem, Usage};
 
 /// One fiber's progress for every entity that matches its filter.
 #[derive(Default)]
@@ -27,15 +23,25 @@ enum Wait {
     /// The body has not started yet.
     #[default]
     Start,
-    /// Seconds left.
-    Seconds(f64),
+    Seconds {
+        left: f64,
+        total: f64,
+    },
     /// Index of the `WaitUntil` op.
     Until(usize),
 }
 
+/// A wait this close to its end, in seconds, is over. Rounding errors from
+/// repeatedly subtracting `dt` would otherwise make some waits one frame too
+/// long. They grow with the length of the wait.
+fn tolerance(total: f64) -> f64 {
+    (total * 1e-9).clamp(1e-9, 1e-3)
+}
+
 impl Fibers {
     /// Runs one frame. `matching` is sorted. Fails only if the rule must stop
-    /// for this frame; the remaining fibers then stay as they are.
+    /// for this frame. Then time still passes for the remaining fibers, but
+    /// none of them continues.
     pub(crate) fn step(
         &mut self,
         system: &RuleSystem,
@@ -43,8 +49,9 @@ impl Fibers {
         world: &mut World,
         commands: &mut Commands,
         dt: f64,
+        usage: &mut Usage,
     ) -> Result<(), Failure> {
-        let mut steps = 0;
+        let mut result = Ok(());
         self.states.retain(|e, _| matching.binary_search(e).is_ok());
         for &entity in matching {
             let state = self
@@ -54,7 +61,15 @@ impl Fibers {
             let Some(paused) = state else {
                 continue;
             };
-            system.check_steps(steps)?;
+            if let Wait::Seconds { left, .. } = &mut paused.wait {
+                *left -= dt;
+            }
+            if result.is_ok() {
+                result = system.check_steps(usage);
+            }
+            if result.is_err() {
+                continue;
+            }
             let mut body = Body {
                 world,
                 commands,
@@ -63,9 +78,9 @@ impl Fibers {
                 dt,
                 entity,
                 frame: &mut paused.frame,
-                steps: &mut steps,
+                usage,
             };
-            match advance(&mut body, &mut paused.wait, &system.code) {
+            match advance(&mut body, &mut paused.wait, system) {
                 Ok(true) => {}
                 Ok(false) => *state = None,
                 Err(failure) => {
@@ -74,37 +89,40 @@ impl Fibers {
                 }
             }
         }
-        Ok(())
+        result
     }
 }
 
 /// Returns whether the fiber still has something to do.
-fn advance(body: &mut Body, wait: &mut Wait, code: &[Op]) -> Result<bool, Failure> {
+fn advance(body: &mut Body, wait: &mut Wait, system: &RuleSystem) -> Result<bool, Failure> {
     // Time by which the last wait was overshot, as a negative number. The next
     // wait is shortened by it, so that waits in a loop do not drift.
     let carry = match wait {
         Wait::Start => 0.0,
-        Wait::Seconds(left) => {
-            *left -= body.dt;
-            if *left > EPSILON {
+        Wait::Seconds { left, total } => {
+            if *left > tolerance(*total) {
                 return Ok(true);
             }
             *left
         }
         Wait::Until(at) => {
-            let Op::WaitUntil(condition) = &code[*at] else {
+            let Op::WaitUntil(condition) = &system.code[*at] else {
                 unreachable!("the index is that of a `WaitUntil`");
             };
+            body.usage.steps += system.costs[*at];
             if !body.condition(condition)? {
                 return Ok(true);
             }
             0.0
         }
     };
-    *wait = match body.run(code)? {
+    *wait = match body.run(system)? {
         Outcome::Finished => return Ok(false),
-        // `max` also turns NaN into zero.
-        Outcome::Seconds(seconds) => Wait::Seconds((seconds + carry).max(0.0)),
+        Outcome::Seconds(seconds) => {
+            // `max` also turns NaN into zero.
+            let total = (seconds + carry).max(0.0);
+            Wait::Seconds { left: total, total }
+        }
         Outcome::Until(at) => Wait::Until(at),
     };
     Ok(true)

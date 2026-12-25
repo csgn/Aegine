@@ -135,3 +135,56 @@ fn many_endless_loops_cannot_freeze_a_frame() {
     assert_eq!(kinds[0].0, RuntimeErrorKind::TooManySteps);
     assert!(kinds[0].1 <= stopped);
 }
+
+#[test]
+fn long_expressions_cost_more_steps() {
+    let (mut w, mut s) = load(&format!(
+        "component A {{ n = 0, m = 0 }} fiber f for A {{ while true {{ A.n += 1 A.m = 1{} }} }}",
+        " + 1".repeat(50)
+    ));
+    let e = spawn(&mut w, &["A"]);
+    s.step(&mut w, DT);
+    let Value::Int(n) = n(&w, e) else { panic!() };
+    assert!(n > 0 && n < MAX_STEPS as i64 / 50, "{n}");
+}
+
+#[test]
+fn waits_go_on_while_the_frame_limit_is_hit() {
+    let (mut w, mut s) = load(
+        "component A { n = 0, run = false }
+         fiber f for A { if A.run { while true { } } wait 0.5 A.n = 1 }",
+    );
+    let busy: Vec<_> = (0..600).map(|_| w.spawn()).collect();
+    let waiting = spawn(&mut w, &["A"]);
+    s.step(&mut w, 0.1);
+    let a = id(&w, "A");
+    for e in busy {
+        w.add(e, a).unwrap();
+        w.set_field(e, a, "run", Value::Bool(true)).unwrap();
+    }
+    steps(&mut w, &mut s, 4, 0.1);
+    assert!(runtime_errors(&w)
+        .iter()
+        .any(|e| e.kind == RuntimeErrorKind::TooManyFrameSteps));
+    assert_eq!(n(&w, waiting), Value::Int(0));
+    s.step(&mut w, 0.1);
+    assert_eq!(n(&w, waiting), Value::Int(1));
+}
+
+#[test]
+fn long_waits_end_on_time() {
+    let (mut w, mut s) = load("component A { n = 0 } fiber f for A { wait 3600.0 A.n = 1 }");
+    let e = spawn(&mut w, &["A"]);
+    steps(&mut w, &mut s, 108_000, 1.0 / 30.0);
+    assert_eq!(n(&w, e), Value::Int(0));
+    s.step(&mut w, 1.0 / 30.0);
+    assert_eq!(n(&w, e), Value::Int(1));
+}
+
+#[test]
+fn an_infinite_wait_never_ends() {
+    let (mut w, mut s) = load("component A { n = 0 } fiber f for A { wait 1.0 / 0.0 A.n = 1 }");
+    let e = spawn(&mut w, &["A"]);
+    steps(&mut w, &mut s, 10, 1e6);
+    assert_eq!(n(&w, e), Value::Int(0));
+}

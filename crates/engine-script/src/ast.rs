@@ -13,6 +13,17 @@ pub(crate) struct Expr {
     pub(crate) kind: ExprKind,
     pub(crate) pos: Pos,
 }
+impl Expr {
+    /// How many operations evaluating this takes at most.
+    pub(crate) fn cost(&self) -> usize {
+        1 + match &self.kind {
+            ExprKind::Convert(_, e) | ExprKind::Unary(_, e) => e.cost(),
+            ExprKind::Binary(_, left, right) => left.cost() + right.cost(),
+            _ => 0,
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub(crate) enum ExprKind {
     Literal(Value),
@@ -120,6 +131,8 @@ pub(crate) struct Rule {
 }
 #[derive(Clone, PartialEq, Debug)]
 pub(crate) struct Script {
+    /// Components in the `for` lists of behaviors, which may have no rules.
+    pub(crate) required: Vec<Name>,
     pub(crate) components: Vec<Declaration>,
     pub(crate) events: Vec<Declaration>,
     pub(crate) rules: Vec<Rule>,

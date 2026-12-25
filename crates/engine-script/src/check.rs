@@ -67,6 +67,9 @@ impl<'a> Checker<'a> {
                 self.events.insert(name, fields);
             }
         }
+        for name in &script.required {
+            self.known_component(name);
+        }
         let mut rules = BTreeSet::new();
         for rule in &script.rules {
             let name = &rule.name;
@@ -534,6 +537,8 @@ mod tests {
     #[test]
     fn shared_behavior_filter_is_reported_once() {
         let src = "behavior B { } for Nope { rule a { } rule b { } }";
+        assert_eq!(errors(src), ["1:20: unknown component 'Nope'"]);
+        let src = "behavior B { } for Nope { }";
         assert_eq!(errors(src), ["1:20: unknown component 'Nope'"]);
     }
 
