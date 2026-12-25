@@ -2,7 +2,7 @@
 
 Aegine is a headless game engine core written in Rust. It stores game state, runs game rules in fixed steps, and lets you write those rules in a small scripting language. It has no renderer, audio, input or window code: a host program supplies those and calls the engine once per frame.
 
-This document explains how the parts fit together. For the exact language rules, see the [language definition](superpowers/plans/2026-12-25-engine-script-phase-2.md) and its additions for [fibers and behaviors](superpowers/plans/2026-12-25-engine-fibers-behaviors-phase-3.md) and [entity references](superpowers/plans/2026-12-25-engine-entity-references.md) (all in Turkish).
+This document explains how the parts fit together. For the exact language rules, see the [language definition](superpowers/plans/2026-12-25-engine-script-phase-2.md) and its additions for [fibers and behaviors](superpowers/plans/2026-12-25-engine-fibers-behaviors-phase-3.md), [entity references](superpowers/plans/2026-12-25-engine-entity-references.md) and the [lifecycle](superpowers/plans/2026-12-25-engine-lifecycle.md) (all in Turkish).
 
 ## Overview
 
@@ -176,6 +176,7 @@ What the body sees:
 Things to know:
 
 - A rule compares its turns. An entity that comes and goes between two of them, such as a bullet that lives for less than a frame, neither starts a fiber nor ends.
+- If a component was removed and is already back when the body runs, the body still sees the old values, and its writes do not reach the new component.
 - If a component is removed and added again in one frame, a fiber and an `on end` rule can disagree about it, because their turns come at different times.
 - When you clear a scene from Rust, call `World::forget_ended` afterwards. Otherwise every enemy drops its loot.
 
@@ -274,13 +275,15 @@ flowchart LR
 | A component that is no longer declared | Stays on its entities, unused, until a script declares it again |
 | A fiber that was not edited | Goes on where it was, unless a field of a component it uses changed its type |
 | An edited fiber, or one that failed | Starts again |
-| An `on end` rule with the same filter | Still runs for entities that just stopped matching, with its new body |
+| An `on end` rule with the same components in the same order | Still runs for entities that just stopped matching, with its new body |
 | Events that wait for the next frame | Are delivered, with fields matched by name |
 | Runtime errors of all loaded scripts | Are cleared |
 
+A fiber that starts again also repeats what it did before its first `wait`. For example, editing `Slow` above while it waits slows the entity a second time, and `on end` restores it only once. Failed fibers start again when any script is replaced.
+
 Entities that already exist do not gain or lose components, so a new behavior affects only entities that have its component. A renamed component or field counts as a new one, so its values are lost.
 
-Scripts run in the order in which they were first given to `load`, and each can use what earlier ones declare. A script with errors waits, and is tried again whenever another one loads. So an edit that spans several files can fail until the last file is saved, and then takes effect as a whole.
+Scripts run in the order in which they were first given to `load`, and each can use what earlier ones declare. A script waits if it has errors or would cause some in another, and is tried again whenever another one loads. So an edit that spans several files can fail until the last file is saved, and then takes effect as a whole.
 
 ## Errors and limits
 
@@ -290,7 +293,7 @@ Scripts run in the order in which they were first given to `load`, and each can 
 | Errors while a rule runs, such as division by zero | `runtime_errors(&world)`. Repeats are counted, not listed again |
 | Wrong use of the Rust API | An `EcsError` result. `Commands::apply` panics instead, except when the target entity is dead or lacks the component |
 
-A runtime error stops the rule for that one entity in that frame. A fiber that fails ends, and does not restart until the entity leaves and re-enters its filter.
+A runtime error stops the rule for that one entity in that frame. A fiber that fails ends. It starts again when the entity leaves and re-enters its filter, or when a script is replaced. An `on end` body that fails is not repeated.
 
 These limits apply to scripts only. Going over one is reported as a runtime error:
 
@@ -302,7 +305,7 @@ These limits apply to scripts only. Going over one is reported as a runtime erro
 | `MAX_PENDING_EVENTS` | 10,000 | Events waiting for the next frame |
 | `MAX_ENTITIES` | 100,000 | Living entities, when a script spawns |
 
-An `on end` rule that reaches a limit per frame handles the remaining entities in the next frame.
+An `on end` rule that reaches `MAX_FRAME_STEPS`, `MAX_FRAME_COMMANDS` or `MAX_PENDING_EVENTS` handles the remaining entities in the next frame. Only the body that hit the limit on commands or events is lost. At `MAX_ENTITIES`, every body that tries to spawn fails and is lost.
 
 The limits are per rule, so many heavy rules together can still make a frame slow.
 
