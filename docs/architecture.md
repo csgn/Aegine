@@ -225,13 +225,13 @@ flowchart LR
 | A removed field | Is lost |
 | A component that is no longer declared | Stays on its entities, unused, until a script declares it again |
 | A fiber that was not edited | Goes on where it was, unless a field of a component it uses changed its type |
-| An edited fiber | Starts again |
+| An edited fiber, or one that failed | Starts again |
 | Events that wait for the next frame | Are delivered, with fields matched by name |
-| Runtime errors of the script | Are cleared |
+| Runtime errors of all loaded scripts | Are cleared |
 
-Entities that already exist do not gain or lose components, so a new behavior affects only entities that have its component. A renamed component or field counts as a new one.
+Entities that already exist do not gain or lose components, so a new behavior affects only entities that have its component. A renamed component or field counts as a new one, so its values are lost.
 
-Scripts run in the order in which they were first loaded, and each can use what earlier ones declare. An edit that spans several files can fail until the last file is saved, and then takes effect as a whole.
+Scripts run in the order in which they were first given to `load`, and each can use what earlier ones declare. A script with errors waits, and is tried again whenever another one loads. So an edit that spans several files can fail until the last file is saved, and then takes effect as a whole.
 
 ## Errors and limits
 
