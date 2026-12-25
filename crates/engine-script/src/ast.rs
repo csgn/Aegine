@@ -138,6 +138,8 @@ pub(crate) enum Trigger {
     Event(Name),
     /// The body starts when an entity begins to match and may wait.
     Fiber,
+    /// Runs when an entity no longer matches.
+    End,
 }
 #[derive(Clone, PartialEq, Debug)]
 pub(crate) struct Rule {

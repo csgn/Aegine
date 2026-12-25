@@ -288,6 +288,57 @@ fn scripts_and_groups_of_the_host_can_share_a_name() {
 }
 
 #[test]
+fn an_edited_end_rule_handles_what_waits() {
+    let src = |fields, value| {
+        format!(
+            "component Mark {{ n = 0 }} component A {{ {fields} }}
+             on end for A {{ spawn {{ Mark {{ n = {value} }} }} }}"
+        )
+    };
+    let old = src("a = 1, b = 2", "0");
+    // The filter decides whether it is still the same rule.
+    let other = src("b = 2, a = 1", "0").replace("for A", "for A without Mark");
+    for (new, want) in [(src("b = 2, a = 1", "A.a * 10 + A.b"), 1), (other, 0)] {
+        let mut g = Game::new(&[("a", &old)]);
+        let e = spawn(&mut g.w, &["A"]);
+        g.steps(1);
+        let a = id(&g.w, "A");
+        g.w.set_field(e, a, "a", Value::Int(4)).unwrap();
+        g.w.despawn(e).unwrap();
+        assert_eq!(g.load("a", &new), [""; 0]);
+        g.steps(1);
+        let marks = g.w.query(&[id(&g.w, "Mark")], &[]);
+        assert_eq!(marks.len(), want);
+        if let Some(&mark) = marks.first() {
+            assert_eq!(g.get(mark, "Mark.n"), Value::Int(42));
+        }
+    }
+}
+
+#[test]
+fn reloading_does_not_collect_watches() {
+    let src = |i, field| {
+        format!(
+            "component A {{ n = {field} }} component B{i} {{}}
+             on end for A {{ A.n = A.n }} on end for A {{ }} on end for B{i} {{ }}
+             fiber f for A {{ let old = A.n wait 1.0 }} fiber g for B{i} {{ wait {i}.0 }}"
+        )
+    };
+    let mut g = Game::new(&[("a", &src(0, "0"))]);
+    spawn(&mut g.w, &["A"]);
+    g.steps(1);
+    let watches = g.w.watch_count();
+    for i in 1..200 {
+        let field = if i % 2 == 0 { "0" } else { "0.0" };
+        assert_eq!(g.load("a", &src(i, field)), [""; 0]);
+        g.steps(1);
+        assert_eq!(g.w.watch_count(), watches);
+    }
+    assert_eq!(g.load("a", ""), [""; 0]);
+    assert_eq!(g.w.watch_count(), 0);
+}
+
+#[test]
 fn waiting_events_fit_the_edited_declaration() {
     let src = |fields| {
         format!(

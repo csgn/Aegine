@@ -7,11 +7,11 @@ use std::rc::Rc;
 
 use engine_core::{ComponentId, FieldDef, Schedule, Value, World};
 
-use crate::ast::{Rule, Script, Trigger};
+use crate::ast::{Name, Rule, Script, Trigger};
 use crate::check::{field_types, registered};
 use crate::code::{Events, Names};
 use crate::diagnostic::Diagnostic;
-use crate::fiber::Fibers;
+use crate::fiber::Progress;
 use crate::lexer::TokenKind;
 use crate::parser::parse;
 use crate::run::{clear_errors, RuleSystem};
@@ -51,31 +51,49 @@ struct LiveScript {
     running: Option<String>,
     /// The latest source. If it is not running, it had errors.
     latest: String,
-    fibers: Vec<LiveFiber>,
+    rules: Vec<LiveRule>,
 }
 
-/// Lets a fiber go on after its script was replaced.
-struct LiveFiber {
-    key: FiberKey,
-    /// The components it uses.
+/// Lets a rule go on after its script was replaced.
+struct LiveRule {
+    key: RuleKey,
+    /// The rule must start again if one of these changes the type of a field.
     used: BTreeSet<ComponentId>,
-    progress: Rc<RefCell<Fibers>>,
+    progress: Rc<RefCell<Progress>>,
 }
 
-/// Two fibers with the same key do the same.
+/// A rule goes on if one in the new version has the same key.
 #[derive(PartialEq)]
-struct FiberKey {
-    /// The name and the filter, which a behavior adds to.
-    names: Vec<String>,
-    tokens: Vec<TokenKind>,
+enum RuleKey {
+    /// Two fibers with the same key do the same.
+    Fiber {
+        /// The name and the filter, which a behavior adds to.
+        names: Vec<String>,
+        tokens: Vec<TokenKind>,
+    },
+    /// An `on end` rule takes over what waits for one with the same filter.
+    End {
+        with: Vec<String>,
+        without: Vec<String>,
+    },
 }
 
-impl FiberKey {
-    fn new(rule: &Rule) -> FiberKey {
-        let names = [&rule.name].into_iter().chain(&rule.with);
-        FiberKey {
-            names: names.map(|n| n.text.clone()).collect(),
-            tokens: rule.tokens.clone(),
+impl RuleKey {
+    /// `None` for rules that remember nothing.
+    fn new(rule: &Rule) -> Option<RuleKey> {
+        let texts = |names: &[Name]| names.iter().map(|n| n.text.clone()).collect();
+        match rule.trigger {
+            Trigger::Frame | Trigger::Event(_) => None,
+            Trigger::Fiber => {
+                let mut names: Vec<String> = texts(&rule.with);
+                names.push(rule.name.text.clone());
+                let tokens = rule.tokens.clone();
+                Some(RuleKey::Fiber { names, tokens })
+            }
+            Trigger::End => Some(RuleKey::End {
+                with: texts(&rule.with),
+                without: texts(&rule.without),
+            }),
         }
     }
 }
@@ -125,7 +143,7 @@ impl Compiled {
                 index,
                 running: None,
                 latest: String::new(),
-                fibers: Vec::new(),
+                rules: Vec::new(),
             });
             // Takes its place in the order, even if it has errors for now.
             schedule.set_group(&group(name), Vec::new());
@@ -264,8 +282,7 @@ impl Compiled {
             // An edit to one script can fix an error in another.
             clear_errors(world, live.index);
             let own_events = events_of(script);
-            let mut old = std::mem::take(&mut live.fibers);
-            old.retain(|f| f.used.is_disjoint(&retyped));
+            let mut old = std::mem::take(&mut live.rules);
             let mut systems = Vec::new();
             for rule in &script.rules {
                 let names = Names {
@@ -275,19 +292,29 @@ impl Compiled {
                 };
                 let system = RuleSystem::new(live.index, rule, &names);
                 let mut progress = Rc::default();
-                if let Trigger::Fiber = rule.trigger {
-                    let key = FiberKey::new(rule);
-                    if let Some(same) = old.iter().find(|f| f.key == key) {
-                        progress = Rc::clone(&same.progress);
-                        same.progress.borrow_mut().restart_failed();
+                if let Some(key) = RuleKey::new(rule) {
+                    let same = |r: &LiveRule| r.key == key && r.used.is_disjoint(&retyped);
+                    if let Some(i) = old.iter().position(same) {
+                        progress = old.remove(i).progress;
+                        progress.borrow_mut().restart_failed();
                     }
-                    live.fibers.push(LiveFiber {
+                    let used = match key {
+                        RuleKey::Fiber { .. } => names.used.into_inner(),
+                        // `World::redefine` updates the values that wait.
+                        RuleKey::End { .. } => BTreeSet::new(),
+                    };
+                    live.rules.push(LiveRule {
                         key,
-                        used: names.used.into_inner(),
+                        used,
                         progress: Rc::clone(&progress),
                     });
                 }
                 systems.push(system.into_system(progress));
+            }
+            for rule in old {
+                if let Some(watch) = rule.progress.borrow().watch {
+                    world.unwatch(watch);
+                }
             }
             schedule.set_group(&group(&live.name), systems);
             events.extend(own_events);

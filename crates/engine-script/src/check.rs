@@ -97,7 +97,7 @@ impl<'a> Checker<'a> {
             let kind = match rule.trigger {
                 Trigger::Frame => "rule",
                 Trigger::Fiber => "fiber",
-                Trigger::Event(_) => "",
+                Trigger::Event(_) | Trigger::End => "",
             };
             if !kind.is_empty() && !rules.insert(&name.text) {
                 self.error(name.pos, format!("duplicate {kind} '{}'", name.text));
@@ -133,7 +133,7 @@ impl<'a> Checker<'a> {
         self.with = rule.with.iter().map(|n| n.text.as_str()).collect();
         self.in_fiber = matches!(rule.trigger, Trigger::Fiber);
         self.event = match &rule.trigger {
-            Trigger::Frame | Trigger::Fiber => None,
+            Trigger::Frame | Trigger::Fiber | Trigger::End => None,
             Trigger::Event(name) => {
                 self.known_event(name);
                 Some(name)

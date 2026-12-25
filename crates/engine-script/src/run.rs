@@ -4,14 +4,14 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use engine_core::{
-    Commands, ComponentInit, EcsError, Entity, Event, FieldType, Schedule, Schema, System, Value,
-    World,
+    Commands, ComponentId, ComponentInit, EcsError, Entity, Event, FieldType, LastValues, Schedule,
+    Schema, System, Value, WatchId, World,
 };
 
 use crate::ast::{BinaryOp, Name, Rule, Trigger, UnaryOp};
 use crate::code::{lower, Action, Expr, ExprKind, Field, Filter, Init, Names, Op, Receiver};
 use crate::diagnostic::Pos;
-use crate::fiber::Fibers;
+use crate::fiber::Progress;
 
 /// Scripts cannot emit while this many events await the next frame. It keeps
 /// handlers that emit their own event from exhausting memory.
@@ -134,6 +134,7 @@ enum Start {
     EveryFrame,
     OnEvent(Rc<Schema>),
     Fiber,
+    OnEnd,
 }
 
 impl RuleSystem {
@@ -142,6 +143,7 @@ impl RuleSystem {
         let (start, event) = match &rule.trigger {
             Trigger::Frame => (Start::EveryFrame, None),
             Trigger::Fiber => (Start::Fiber, None),
+            Trigger::End => (Start::OnEnd, None),
             Trigger::Event(name) => (Start::OnEvent(Rc::clone(names.event(name))), Some(name)),
         };
         let code = lower(&rule.body, event, names);
@@ -155,19 +157,19 @@ impl RuleSystem {
         }
     }
 
-    /// Returns the name too. `fibers` is the progress so far.
-    pub(crate) fn into_system(self, fibers: Rc<RefCell<Fibers>>) -> (String, System) {
+    /// Returns the name too. `progress` is how far it came before.
+    pub(crate) fn into_system(self, progress: Rc<RefCell<Progress>>) -> (String, System) {
         let name = self.name.text.clone();
         let step = move |w: &mut World, c: &mut Commands, dt: f64| {
-            self.step(&mut fibers.borrow_mut(), w, c, dt);
+            self.step(&mut progress.borrow_mut(), w, c, dt);
         };
         (name, Box::new(step))
     }
 
     /// Runs one frame.
-    fn step(&self, fibers: &mut Fibers, world: &mut World, commands: &mut Commands, dt: f64) {
+    fn step(&self, progress: &mut Progress, world: &mut World, commands: &mut Commands, dt: f64) {
         let mut usage = Usage::default();
-        if let Err(failure) = self.run(fibers, world, commands, dt, &mut usage) {
+        if let Err(failure) = self.run(progress, world, commands, dt, &mut usage) {
             self.report(world, failure, None);
         }
         // Not left to the schedule: a Rust component may refuse a value, and a
@@ -183,7 +185,7 @@ impl RuleSystem {
     /// Fails only if the rule must stop for this frame.
     fn run(
         &self,
-        fibers: &mut Fibers,
+        progress: &mut Progress,
         world: &mut World,
         commands: &mut Commands,
         dt: f64,
@@ -200,7 +202,12 @@ impl RuleSystem {
             }
             Start::Fiber => {
                 let matching = world.query(with, without);
-                return fibers.step(self, &matching, world, commands, dt, usage);
+                return progress.step(self, &matching, world, commands, dt, usage);
+            }
+            Start::OnEnd => {
+                let watch = &mut progress.watch;
+                let watch = *watch.get_or_insert_with(|| world.watch(with, without, true));
+                return self.run_ends(world, commands, dt, watch, usage);
             }
         };
         let received: Vec<Event> = world.events(&schema.name).into_iter().cloned().collect();
@@ -220,6 +227,47 @@ impl RuleSystem {
             }
         }
         Ok(())
+    }
+
+    /// Runs the body for every entity that left since the last frame. Those that
+    /// do not fit into this frame's limits wait for the next one.
+    fn run_ends(
+        &self,
+        world: &mut World,
+        commands: &mut Commands,
+        dt: f64,
+        watch: WatchId,
+        usage: &mut Usage,
+    ) -> Result<(), Failure> {
+        // Only those that were here in an earlier frame can leave.
+        world.take_entered(watch);
+        loop {
+            self.check_steps(usage)?;
+            let Some(mut left) = world.pop_left(watch) else {
+                return Ok(());
+            };
+            let entity = left.entity;
+            let mut body = Body {
+                world,
+                commands,
+                event: None,
+                last: Some(Last {
+                    with: &self.filter.with,
+                    components: &mut left.components,
+                }),
+                dt,
+                entity,
+                frame: &mut Frame::default(),
+                usage,
+            };
+            if let Err(failure) = body.run(self) {
+                let full = failure.1 == RuntimeErrorKind::TooManyCommands;
+                self.report(world, failure, Some(entity));
+                if full {
+                    return Ok(());
+                }
+            }
+        }
     }
 
     /// Fails if the rule has used up its steps for this frame.
@@ -246,6 +294,7 @@ impl RuleSystem {
             world,
             commands,
             event,
+            last: None,
             dt,
             entity,
             frame: &mut Frame::default(),
@@ -286,6 +335,14 @@ fn args_match(schema: &Schema, args: &[Value]) -> bool {
     types.eq(args.iter().map(Value::ty))
 }
 
+/// What an entity had when it stopped matching a filter.
+pub(crate) struct Last<'a> {
+    /// The components of the filter.
+    with: &'a [ComponentId],
+    /// In the same order.
+    components: &'a mut [LastValues],
+}
+
 /// Dead entities have no components, so they never match.
 fn matches(world: &World, e: Entity, filter: &Filter) -> bool {
     filter.with.iter().all(|&c| world.has(e, c)) && !filter.without.iter().any(|&c| world.has(e, c))
@@ -317,6 +374,8 @@ pub(crate) struct Body<'a> {
     pub(crate) commands: &'a mut Commands,
     /// Arguments of the event being handled.
     pub(crate) event: Option<&'a [Value]>,
+    /// Set in `on end`.
+    pub(crate) last: Option<Last<'a>>,
     pub(crate) dt: f64,
     pub(crate) entity: Entity,
     pub(crate) frame: &'a mut Frame,
@@ -411,6 +470,10 @@ impl Body<'_> {
                 if let Some(op) = op {
                     value = binary(*op, self.field(field)?, value).map_err(|kind| (pos, kind))?;
                 }
+                if let Some(last) = self.last_value(field) {
+                    *last = value;
+                    return Ok(());
+                }
                 self.world
                     .set_field_at(self.owner(field), field.component, field.index, value)
                     .map_err(|e| (field.pos, RuntimeErrorKind::Ecs(e)))?;
@@ -499,7 +562,26 @@ impl Body<'_> {
         }
     }
 
+    /// Index in `Last::components`, if the entity no longer has the field.
+    fn lost(&self, field: &Field) -> Option<usize> {
+        let last = self.last.as_ref().filter(|_| field.on.is_none())?;
+        let i = last.with.iter().position(|&c| c == field.component)?;
+        let lost = last.components[i].lost || !self.world.has(self.entity, field.component);
+        lost.then_some(i)
+    }
+
+    /// The value the field had, if the entity no longer has it.
+    fn last_value(&mut self, field: &Field) -> Option<&mut Value> {
+        let i = self.lost(field)?;
+        self.last.as_mut()?.components[i]
+            .values
+            .get_mut(field.index)
+    }
+
     fn field(&self, field: &Field) -> Result<Value, Failure> {
+        if let (Some(i), Some(last)) = (self.lost(field), &self.last) {
+            return Ok(last.components[i].values[field.index].clone());
+        }
         self.world
             .get_field_at(self.owner(field), field.component, field.index)
             .map_err(|e| (field.pos, RuntimeErrorKind::Ecs(e)))

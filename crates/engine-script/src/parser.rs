@@ -8,7 +8,7 @@ use crate::lexer::{lex, Token, TokenKind};
 const MAX_DEPTH: usize = 64;
 
 /// Words that cannot name a component, event, rule or local.
-const RESERVED: [&str; 35] = [
+const RESERVED: [&str; 36] = [
     "component",
     "event",
     "rule",
@@ -44,6 +44,7 @@ const RESERVED: [&str; 35] = [
     "as",
     "each",
     "to",
+    "end",
 ];
 
 /// Binary operators, from the loosest level to the tightest.
@@ -396,9 +397,14 @@ impl Parser {
         } else if self.eat("fiber") {
             (self.name()?, Trigger::Fiber)
         } else if self.eat("on") {
-            let event = self.name()?;
-            let text = format!("on {}", event.text);
-            (Name { text, pos }, Trigger::Event(event))
+            let (event, trigger) = if self.eat("end") {
+                ("end".to_owned(), Trigger::End)
+            } else {
+                let event = self.name()?;
+                (event.text.clone(), Trigger::Event(event))
+            };
+            let text = format!("on {event}");
+            (Name { text, pos }, trigger)
         } else {
             return Ok(None);
         };

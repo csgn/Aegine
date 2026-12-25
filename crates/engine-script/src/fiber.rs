@@ -1,13 +1,16 @@
 use std::collections::BTreeMap;
 
-use engine_core::{Commands, Entity, World};
+use engine_core::{Commands, Entity, WatchId, World};
 
 use crate::code::Op;
 use crate::run::{Body, Failure, Frame, Outcome, RuleSystem, Usage};
 
-/// One fiber's progress for every entity that matches its filter.
+/// What a rule remembers from one frame to the next.
 #[derive(Default)]
-pub(crate) struct Fibers {
+pub(crate) struct Progress {
+    /// Tells which entities no longer match. `None` before the first frame.
+    pub(crate) watch: Option<WatchId>,
+    /// How far a fiber is, for every entity that matches.
     states: BTreeMap<Entity, State>,
 }
 
@@ -43,7 +46,7 @@ fn tolerance(total: f64) -> f64 {
     (total * 1e-9).clamp(1e-9, 1e-3)
 }
 
-impl Fibers {
+impl Progress {
     pub(crate) fn restart_failed(&mut self) {
         self.states.retain(|_, s| !matches!(s, State::Failed));
     }
@@ -83,6 +86,7 @@ impl Fibers {
                 world,
                 commands,
                 event: None,
+                last: None,
                 dt,
                 entity,
                 frame: &mut paused.frame,
