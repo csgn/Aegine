@@ -13,8 +13,11 @@ struct Location {
     row: usize,
 }
 
-/// Archetype that holds entities without components.
+/// Archetype that holds entities without components. It is never freed.
 const EMPTY: usize = 0;
+
+/// Fewer archetypes than this are not worth cleaning up.
+const MIN_ARCHETYPES: usize = 64;
 
 pub struct World {
     pub registry: Registry,
@@ -23,6 +26,10 @@ pub struct World {
     locations: Vec<Location>,
     archetypes: Vec<Archetype>,
     by_key: BTreeMap<Vec<ComponentId>, usize>,
+    /// Slots in `archetypes` that can be reused.
+    free_archetypes: Vec<usize>,
+    /// How many archetypes to allow before freeing those without entities.
+    max_archetypes: usize,
     resources: Resources,
     events: Events,
 }
@@ -45,6 +52,8 @@ impl World {
                 entities: Vec::new(),
             }],
             by_key: BTreeMap::from([(Vec::new(), EMPTY)]),
+            free_archetypes: Vec::new(),
+            max_archetypes: MIN_ARCHETYPES,
             resources: Resources::default(),
             events: Events::default(),
         }
@@ -247,13 +256,83 @@ impl World {
         if let Some(&i) = self.by_key.get(&key) {
             return i;
         }
-        let i = self.archetypes.len();
-        self.archetypes.push(Archetype {
+        if self.by_key.len() >= self.max_archetypes {
+            self.free_unused_archetypes();
+        }
+        let archetype = Archetype {
             columns: key.iter().map(|&c| self.registry.new_column(c)).collect(),
             entities: Vec::new(),
             key: key.clone(),
-        });
+        };
+        let i = if let Some(i) = self.free_archetypes.pop() {
+            self.archetypes[i] = archetype;
+            i
+        } else {
+            self.archetypes.push(archetype);
+            self.archetypes.len() - 1
+        };
         self.by_key.insert(key, i);
         i
+    }
+
+    /// Entities whose components keep changing would otherwise leave an
+    /// archetype behind for every combination they ever had.
+    fn free_unused_archetypes(&mut self) {
+        let archetypes = &mut self.archetypes;
+        let free = &mut self.free_archetypes;
+        self.by_key.retain(|_, &mut i| {
+            let used = i == EMPTY || !archetypes[i].entities.is_empty();
+            if !used {
+                archetypes[i] = Archetype {
+                    key: Vec::new(),
+                    columns: Vec::new(),
+                    entities: Vec::new(),
+                };
+                free.push(i);
+            }
+            used
+        });
+        // Doubling keeps the cost of cleaning up small per new archetype.
+        self.max_archetypes = MIN_ARCHETYPES.max(self.by_key.len() * 2);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::value::Schema;
+
+    #[test]
+    fn unused_archetypes_are_freed() {
+        let mut w = World::new();
+        let register = |i| {
+            let name = format!("C{i}");
+            let fields = vec![crate::FieldDef {
+                name: "n".into(),
+                default: Value::Int(0),
+            }];
+            w.registry
+                .register_dynamic(Schema { name, fields })
+                .unwrap()
+        };
+        let components: Vec<_> = (0..12).map(register).collect();
+        let keep = w.spawn();
+        w.add(keep, components[0]).unwrap();
+        w.set_field(keep, components[0], "n", Value::Int(7))
+            .unwrap();
+        // Visit every combination of components.
+        let e = w.spawn();
+        for i in 1..4096_u32 {
+            let c = components[i.trailing_zeros() as usize];
+            if w.has(e, c) {
+                w.remove(e, c).unwrap();
+            } else {
+                w.add(e, c).unwrap();
+            }
+        }
+        assert!(w.archetypes.len() <= 128, "{}", w.archetypes.len());
+        assert_eq!(w.get_field(keep, components[0], "n"), Ok(Value::Int(7)));
+        assert_eq!(w.query(&[components[0]], &[]).first(), Some(&keep));
+        assert_eq!(w.query(&[], &[]), [keep, e]);
     }
 }
