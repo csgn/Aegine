@@ -26,6 +26,9 @@ struct Comparison {
 const NAMES: [&str; 5] = ["entity", "with", "without", "where", "none"];
 const OPERATORS: [&str; 6] = ["==", "!=", "<", "<=", ">", ">="];
 
+/// Each is checked for up to every entity after every frame.
+const MAX_COMPARISONS: usize = 20;
+
 /// The JSON Schema of a condition.
 pub(crate) fn schema(entity: Json, with: Json, without: Json) -> Json {
     let comparison = json!({
@@ -48,6 +51,7 @@ pub(crate) fn schema(entity: Json, with: Json, without: Json) -> Json {
             "where": {
                 "type": "array",
                 "items": comparison,
+                "maxItems": MAX_COMPARISONS,
                 "description": "Only entities whose values pass all of these comparisons",
             },
             "none": {
@@ -77,6 +81,11 @@ impl Until {
             None => Vec::new(),
             Some(list) => {
                 let list = list.as_array().ok_or_else(wrong_where)?;
+                if list.len() > MAX_COMPARISONS {
+                    return Err(format!(
+                        "'where' can have at most {MAX_COMPARISONS} comparisons"
+                    ));
+                }
                 let read = |json| Comparison::read(world, json);
                 list.iter().map(read).collect::<Result<_, _>>()?
             }

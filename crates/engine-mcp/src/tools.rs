@@ -174,7 +174,7 @@ const TOOLS: &[Tool] = &[
             `until`: then it stops after the first frame in which this is true. In the answer, \
             `frames` tells how many ran, `found` which entity matched, and `stopped` why it did \
             not go on: \"condition\", \"entity is gone\" if the one in `until` no longer exists, \
-            \"time limit\" after about 5 seconds, or null if all frames ran. The answer also \
+            \"time limit\" after about 5 seconds of real time, or null if all frames ran. The answer also \
             lists the same errors as `errors`.",
         arguments: || {
             let dt = json!({
@@ -677,8 +677,9 @@ fn step(call: &mut Call) -> Answer {
         call.tools.frame += 1;
         call.tools.time += dt;
         if let Some(until) = &until {
-            found = until.find(call.world);
-            if found.is_some() != until.none {
+            let matching = until.find(call.world);
+            if matching.is_some() != until.none {
+                found = matching;
                 stopped = Some("condition");
                 break;
             }
@@ -745,7 +746,16 @@ fn load_script(call: &mut Call) -> Answer {
     let (name, source) = named_source(call)?;
     let scripts = script_names(call.world);
     let known = scripts.contains(&name.as_str()) || waiting_scripts(call.world).contains(&&*name);
-    let Err(errors) = load(&name, &source, call.world, call.schedule) else {
+    // Otherwise a new script with errors would wait and take a place in the order.
+    let mut result = if known {
+        Ok(())
+    } else {
+        check_script(&name, &source, call.world)
+    };
+    if result.is_ok() {
+        result = load(&name, &source, call.world, call.schedule);
+    }
+    let Err(errors) = result else {
         call.tools.loaded = true;
         return Ok(json!({ "loaded": name }).to_string());
     };
@@ -756,9 +766,6 @@ fn load_script(call: &mut Call) -> Answer {
             another script is loaded.";
         return Err(format!("{text}\n{rest}"));
     }
-    // Otherwise it would wait too, and slow down later loads. An empty script
-    // always fits.
-    let _ = load(&name, "", call.world, call.schedule);
     Err(format!("{text}\nThe script was not loaded."))
 }
 

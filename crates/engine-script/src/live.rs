@@ -173,7 +173,8 @@ impl RuleKey {
 /// Scripts run in the order in which their names were first given to `load`, and
 /// can use what earlier ones declare. If a script has errors, everything stays as
 /// it was. The script then waits, and is tried again whenever another one loads,
-/// because a change can span several scripts.
+/// because a change can span several scripts. Only the first 100 errors of each
+/// script are listed.
 ///
 /// When a script is replaced, entities and their components stay. A component's
 /// fields follow its new declaration: see `World::redefine`. Fibers that were
@@ -413,6 +414,7 @@ impl Compiled {
                 let mut found = errors(script, &known, &[&self.events, &events]);
                 found.extend(self.fixed_components(script, world));
                 found.sort_by_key(|e| (e.pos.line, e.pos.column));
+                shorten(&mut found);
                 all.extend(found.into_iter().map(located));
             }
             for component in &script.components {
@@ -559,6 +561,18 @@ impl Compiled {
             event.args = args.collect();
             true
         });
+    }
+}
+
+/// How many errors of one script are listed. Each repeats the script's name.
+const MAX_ERRORS: usize = 100;
+
+fn shorten(errors: &mut Vec<Diagnostic>) {
+    if errors.len() > MAX_ERRORS {
+        let message = format!("{} more errors", errors.len() - MAX_ERRORS);
+        let more = Diagnostic::new(errors[MAX_ERRORS].pos, message);
+        errors.truncate(MAX_ERRORS);
+        errors.push(more);
     }
 }
 

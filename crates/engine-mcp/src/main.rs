@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime};
 
 use engine_core::{Schedule, World};
 use engine_mcp::{serve, Access, Server};
-use engine_script::{load, waiting_scripts, FileError, ScriptFile};
+use engine_script::{load, script_text, waiting_scripts, FileError, ScriptFile};
 
 const USAGE: &str = "usage: aegine-mcp [--read-only] [SCRIPT...]";
 
@@ -89,7 +89,10 @@ type Version = (SystemTime, u64);
 enum Problem {
     Unreadable(String),
     /// It waits until other scripts have what it needs.
-    Errors(String),
+    Errors {
+        error: String,
+        source: String,
+    },
 }
 
 impl File {
@@ -117,21 +120,20 @@ impl File {
         self.version().is_some_and(|v| self.loaded != Some(v))
     }
 
-    fn has_errors(&self) -> bool {
-        matches!(self.problem, Some(Problem::Errors(_)))
-    }
-
-    /// Loads the same version again.
-    fn retry(&mut self, world: &mut World, schedule: &mut Schedule) -> bool {
-        self.script = ScriptFile::new(&self.path);
-        self.poll(world, schedule)
+    /// Whether the version that waits is not the one in the file, because the
+    /// client loaded another one.
+    fn is_replaced(&self, world: &World) -> bool {
+        let Some(Problem::Errors { source, .. }) = &self.problem else {
+            return false;
+        };
+        script_text(world, &self.name()).is_some_and(|text| text.latest != source)
     }
 
     /// Returns whether a version without errors was loaded.
     fn poll(&mut self, world: &mut World, schedule: &mut Schedule) -> bool {
         if self.problem.is_some() && self.changed() || self.unreadable() {
             // Reports a problem again even if it is the same as before.
-            self.script = ScriptFile::new(&self.path);
+            self.script.load_again();
         }
         let version = self.version();
         self.problem = match self.script.poll(world, schedule) {
@@ -141,7 +143,13 @@ impl File {
                 let error = format!("{}: {e}", self.path.display());
                 Some(Problem::Unreadable(error))
             }
-            Err(e) => Some(Problem::Errors(e.to_string())),
+            Err(e) => {
+                let text = script_text(world, &self.name());
+                Some(Problem::Errors {
+                    error: e.to_string(),
+                    source: text.map_or(String::new(), |t| t.latest.to_owned()),
+                })
+            }
         };
         self.loaded = version;
         self.problem.is_none()
@@ -164,19 +172,24 @@ fn update(files: &mut [File], server: &mut Server, world: &mut World, schedule: 
             loaded |= file.poll(world, schedule);
         }
     }
+    for file in files.iter_mut().filter(|f| f.is_replaced(world)) {
+        file.problem = None;
+    }
     if loaded {
         let waiting: Vec<String> = waiting_scripts(world).into_iter().map(Into::into).collect();
-        for file in files.iter_mut().filter(|f| f.has_errors()) {
+        let has_errors = |f: &&mut File| matches!(f.problem, Some(Problem::Errors { .. }));
+        for file in files.iter_mut().filter(has_errors) {
             if waiting.contains(&file.name()) {
                 // Finds out which errors are left.
-                file.retry(world, schedule);
+                file.script.load_again();
+                file.poll(world, schedule);
             } else {
                 file.problem = None;
             }
         }
     }
     let errors = files.iter().filter_map(|f| match f.problem.as_ref()? {
-        Problem::Unreadable(error) | Problem::Errors(error) => Some(error.clone()),
+        Problem::Unreadable(error) | Problem::Errors { error, .. } => Some(error.clone()),
     });
     server.set_file_errors(errors.collect());
 }

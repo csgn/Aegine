@@ -718,3 +718,39 @@ fn the_text_of_scripts_can_be_read() {
     let text = script_text(&w, "b").unwrap();
     assert_eq!((text.running, text.latest), (None, "event"));
 }
+
+#[test]
+fn only_the_first_errors_of_a_script_are_listed() {
+    let (mut w, mut s) = (World::new(), Schedule::default());
+    let src = "component A {} ".to_owned() + &"rule r for B {} ".repeat(5000);
+    let errors = load("a", &src, &mut w, &mut s).unwrap_err();
+    assert_eq!(errors.len(), 101);
+    assert_eq!(errors[0].to_string(), "a:1:27: unknown component 'B'");
+    // Each of them has an unknown component, and all but the first a duplicate name.
+    assert_eq!(errors[100].diagnostic.message, "9899 more errors");
+    load("b", "rule r for A {}", &mut w, &mut s).unwrap_err();
+}
+
+#[test]
+fn a_file_with_a_problem_can_be_loaded_again() {
+    let path = std::env::temp_dir().join(format!("aegine-again-{}", std::process::id()));
+    std::fs::write(&path, "rule r for A {}").unwrap();
+    let (mut w, mut s) = (World::new(), Schedule::default());
+    let mut file = ScriptFile::new(&path);
+    file.poll(&mut w, &mut s).unwrap_err();
+    assert!(!file.poll(&mut w, &mut s).unwrap());
+    file.load_again();
+    file.poll(&mut w, &mut s).unwrap_err();
+    // Even then, a file that was just emptied has to stay so.
+    std::fs::write(&path, "component A {}").unwrap();
+    file.poll(&mut w, &mut s).unwrap();
+    assert!(file.poll(&mut w, &mut s).unwrap());
+    std::fs::write(&path, "").unwrap();
+    file.load_again();
+    for _ in 0..3 {
+        assert!(!file.poll(&mut w, &mut s).unwrap());
+    }
+    std::fs::remove_file(&path).unwrap();
+    file.load_again();
+    file.poll(&mut w, &mut s).unwrap_err();
+}

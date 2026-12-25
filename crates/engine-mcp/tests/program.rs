@@ -285,3 +285,77 @@ fn stderr_does_not_matter() {
     p.call("describe", json!({}));
     assert_eq!(p.end(), Some(0));
 }
+
+/// Many editors empty a file before they write it.
+#[test]
+fn an_emptied_file_must_stay_empty_for_a_second() {
+    let folder = Folder::new("emptied");
+    let a = folder.write("a.script", "component A {}");
+    let good = "rule one for A {}";
+    let b = folder.write("b.script", good);
+    let mut p = Program::start(&[], &[&a, &b]);
+    let systems = |p: &mut Program| p.call("describe", json!({}))["systems"].clone();
+    for broken in ["rule", "rule two for Nothing {}"] {
+        assert_eq!(systems(&mut p), json!(["one"]));
+        folder.write("b.script", broken);
+        assert_eq!(systems(&mut p), json!(["one"]));
+        assert_eq!(
+            p.call("errors", json!({}))["files"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        folder.write("a.script", &format!("component A {{}} // {broken}"));
+        folder.write("b.script", "");
+        assert_eq!(systems(&mut p), json!(["one"]));
+        folder.write("b.script", good);
+    }
+    assert_eq!(p.call("errors", json!({}))["files"], json!([]));
+    folder.write("b.script", "");
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    assert_eq!(systems(&mut p), json!([]));
+}
+
+#[test]
+fn unreadable_files_are_reported_until_they_are_fixed() {
+    let folder = Folder::new("unreadable");
+    let a = folder.write("a.script", "component A {}");
+    fs::write(&a, b"component \xff {}").unwrap();
+    let mut p = Program::start(&[], &[&a]);
+    let error = |p: &mut Program| p.call("errors", json!({}))["files"][0].to_string();
+    for _ in 0..2 {
+        assert!(error(&mut p).contains("UTF-8"));
+    }
+    fs::remove_file(&a).unwrap();
+    assert!(error(&mut p).contains("cannot read"));
+    folder.write("a.script", "component A {}");
+    assert_eq!(p.call("errors", json!({}))["files"], json!([]));
+    assert_eq!(p.call("describe", json!({}))["scripts"], json!([a]));
+}
+
+#[test]
+fn a_waiting_version_of_the_client_is_kept() {
+    let folder = Folder::new("waits");
+    let a = folder.write("a.script", "component A {}");
+    let b = folder.write("b.script", "rule file for B {}");
+    let mut p = Program::start(&[], &[&a, &b]);
+    let mine = "rule mine for C {}";
+    let params = json!({
+        "name": "load_script",
+        "arguments": {"name": b, "source": mine},
+        "_meta": meta("2026-07-28"),
+    });
+    let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params});
+    assert_eq!(p.ask(call)["result"]["isError"], true);
+    // The version in the file no longer waits.
+    assert_eq!(p.call("errors", json!({}))["files"], json!([]));
+    p.call(
+        "load_script",
+        json!({"name": "other", "source": "component Other {}"}),
+    );
+    let read = p.call("read_script", json!({ "name": b }));
+    assert_eq!(read["waiting"], mine);
+    folder.write("a.script", "component A {} component C {}");
+    assert_eq!(p.call("describe", json!({}))["systems"], json!(["mine"]));
+}

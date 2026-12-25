@@ -628,7 +628,7 @@ fn steps_last_as_long_as_asked() {
 fn many_or_long_errors_are_counted() {
     let mut c = Client::new(Access::Control);
     let rules = (0..1000).map(|i| format!("rule fail{i} for A {{ A.x = 1 / 0 }}\n"));
-    let long = format!("rule {} for A {{ A.x = 1 / 0 }}\n", "r".repeat(70_000));
+    let long = format!("rule {} for A {{ A.x = 1 / 0 }}\n", "r".repeat(200));
     let source = format!(
         "component A {{ x = 0 }} {long} {}",
         rules.collect::<String>()
@@ -645,13 +645,21 @@ fn many_or_long_errors_are_counted() {
         let listed = answer[field].as_array().unwrap();
         assert!(listed.len() > 100, "{}", listed.len());
         assert_eq!(answer["omitted"], 1001 - listed.len(), "{tool}");
-        let first = listed[0]["rule"].as_str().unwrap();
-        assert!(first.starts_with("rrr") && first.len() < 1000);
     }
     let answer = c.call("errors", json!({})).unwrap();
+    let missing = answer["omitted"].clone();
     let files = answer["files"].as_array().unwrap();
     assert_eq!((&files[0], &files[2]), (&json!("one"), &json!("three")));
     assert!(files[1].as_str().unwrap().starts_with("üeee"));
+    // Files that do not fit are counted as well.
+    c.server.set_file_errors(vec!["e".repeat(8000); 20]);
+    let answer = c.call("errors", json!({})).unwrap();
+    let files = answer["files"].as_array().unwrap().len();
+    assert!((5..20).contains(&files), "{files}");
+    assert_eq!(
+        answer["omitted"],
+        missing.as_u64().unwrap() + 20 - files as u64
+    );
 }
 
 #[test]
@@ -721,15 +729,60 @@ fn long_names_are_not_repeated() {
 
 #[test]
 fn a_new_script_with_errors_leaves_nothing_behind() {
-    let mut c = game();
-    let bad = json!({"name": "bad", "source": "rule r for Later {}"});
-    let error = error(&mut c, "load_script", bad);
+    let mut c = Client::new(Access::Control);
+    let source = "component A { n = 0, zero = 0 }
+        fiber f for A { A.n += 1 A.n = 1 / A.zero }";
+    c.call("load_script", json!({"name": "game", "source": source}))
+        .unwrap();
+    let e = spawn(&mut c, json!({"A": {}}));
+    c.call("step", json!({"frames": 3})).unwrap();
+    let errors = c.call("errors", json!({})).unwrap();
+    assert_eq!(errors["runtime"][0]["count"], 1);
+
+    let uses_later = json!({"name": "bad", "source": "rule r for Later {}"});
+    let error = error(&mut c, "load_script", uses_later.clone());
     assert!(!error.contains("previous version"), "{error}");
+    // Neither did the errors go away nor the fiber start again.
+    assert_eq!(c.call("errors", json!({})).unwrap(), errors);
+    c.call("step", json!({"frames": 3})).unwrap();
+    assert_eq!(components(&mut c, &e)["A"]["n"], 1);
+    // It has no place in the order yet, and does not wait.
     let later = json!({"name": "later", "source": "component Later {}"});
     c.call("load_script", later).unwrap();
-    let world = c.call("describe", json!({})).unwrap();
-    assert_eq!(world["scripts"], json!(["game", "later"]));
-    assert_eq!(world["systems"], json!(["on hit"]));
+    let scripts = |c: &mut Client| c.call("describe", json!({})).unwrap()["scripts"].clone();
+    assert_eq!(scripts(&mut c), json!(["game", "later"]));
+    c.call("load_script", uses_later).unwrap();
+    assert_eq!(scripts(&mut c), json!(["game", "later", "bad"]));
+}
+
+#[test]
+fn a_script_that_never_ran_can_still_wait() {
+    let mut c = game();
+    // As the program does with files.
+    let source = "rule r for Later {}";
+    engine_script::load("file", source, &mut c.w, &mut c.s).unwrap_err();
+    let read = c.call("read_script", json!({"name": "file"})).unwrap();
+    assert_eq!(read, json!({"source": null, "waiting": source}));
+    let newer = "rule newer for Later {}";
+    error(
+        &mut c,
+        "load_script",
+        json!({"name": "file", "source": newer}),
+    );
+    let read = c.call("read_script", json!({"name": "file"})).unwrap();
+    assert_eq!(read["waiting"], newer);
+}
+
+#[test]
+fn describe_says_if_even_the_names_are_too_long() {
+    let mut c = Client::new(Access::Control);
+    let long = "x".repeat(190);
+    let source: String = (0..2000)
+        .map(|i| format!("component {long}{i} {{}}\n"))
+        .collect();
+    c.call("load_script", json!({"name": "s", "source": source}))
+        .unwrap();
+    assert!(error(&mut c, "describe", json!({})).contains("262144"));
 }
 
 #[test]
@@ -858,6 +911,13 @@ fn steps_stop_at_a_condition() {
     }
     // It never becomes true.
     let mut c = counter();
+    let e = spawn(&mut c, json!({"Mark": {}}));
+    let marked = json!({"with": ["Mark"], "none": true});
+    assert_eq!(
+        step_until(&mut c, marked),
+        (json!(50), Json::Null, Json::Null)
+    );
+    c.call("despawn", json!({ "entity": e })).unwrap();
     let never = json!({"with": ["Done"]});
     assert_eq!(
         step_until(&mut c, never),
@@ -890,10 +950,14 @@ fn steps_can_watch_one_entity() {
     assert!(error(&mut c, "step", dead).contains("dead"));
 
     let e = spawn(&mut c, json!({"Count": {"last": 9}}));
+    let without = json!({"entity": e, "without": ["Mark"]});
+    assert_eq!(step_until(&mut c, without).0, 1);
+    let without = json!({"entity": e, "without": ["Count"], "none": true});
+    assert_eq!(step_until(&mut c, without).0, 1);
     let gone = json!({"entity": e, "none": true});
     assert_eq!(
         step_until(&mut c, gone),
-        (json!(9), json!("condition"), Json::Null)
+        (json!(7), json!("condition"), Json::Null)
     );
 
     let e = spawn(&mut c, json!({"Count": {}}));
@@ -927,6 +991,14 @@ fn wrong_conditions_run_no_frame() {
         (json!({"where": {}}), "where"),
         (json!({"where": [1]}), "where"),
         (json!({"where": [{"component": "Count"}]}), "where"),
+        (
+            json!({"where": [{"component": "Count", "field": "n", "op": "==", "value": 1, "x": 1}]}),
+            "where",
+        ),
+        (
+            json!({"where": vec![json!({"component": "Count", "field": "n", "op": "==", "value": 1}); 21]}),
+            "20",
+        ),
         (where_("m", "==", json!(1)), "'m'"),
         (where_("n", "=", json!(1)), "'='"),
         (where_("n", "==", json!("1")), "int"),
@@ -936,4 +1008,42 @@ fn wrong_conditions_run_no_frame() {
         assert!(error.contains(part), "{until}: {error}");
     }
     assert_eq!(c.call("describe", json!({})).unwrap()["frame"], 0);
+}
+
+#[test]
+fn conditions_treat_nan_like_scripts_do() {
+    let source = "component F { nan = 0.0 } rule r for F { F.nan = 0.0 / 0.0 }";
+    for (op, frames) in [
+        ("==", 50),
+        ("<", 50),
+        ("<=", 50),
+        (">", 50),
+        (">=", 50),
+        ("!=", 1),
+    ] {
+        let mut c = Client::new(Access::Control);
+        c.call("load_script", json!({"name": "s", "source": source}))
+            .unwrap();
+        spawn(&mut c, json!({"F": {}}));
+        let part = json!({"component": "F", "field": "nan", "op": op, "value": 1.0});
+        assert_eq!(
+            step_until(&mut c, json!({ "where": [part] })).0,
+            frames,
+            "{op}"
+        );
+    }
+}
+
+#[test]
+fn checks_count_the_errors_they_leave_out() {
+    let mut c = Client::new(Access::Read);
+    // The name is part of every error.
+    let name = "n".repeat(4000);
+    let source = "rule r for B {} ".repeat(500);
+    let answer = c
+        .call("check_script", json!({"name": name, "source": source}))
+        .unwrap();
+    let listed = answer["errors"].as_array().unwrap().len();
+    assert!((5..50).contains(&listed), "{listed}");
+    assert_eq!(answer["omitted"], 101 - listed);
 }

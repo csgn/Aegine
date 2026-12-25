@@ -1,9 +1,9 @@
 # The Aegine script language
 
-A script declares components, events and rules. Every example here is a complete script.
+A script declares components, events and rules. This guide covers what you need to write one. Every example here is a complete script.
 
 ```aegine
-// Fields need a default value, which also sets their type.
+// Fields need a literal as default value, which also sets their type.
 component Health { value = 100 }
 component Position { x = 0.0, y = 0.0 }
 component Poison { damage = 5 }
@@ -29,7 +29,8 @@ fiber hurt for Health, Poison without Dead {
     }
 }
 
-// Runs once when an entity stops matching, also when it despawns.
+// Runs once when an entity stops matching, also when it despawns. It can still
+// read the last values.
 on end for Health, Position {
     spawn { Position { x = Position.x, y = Position.y }, Dead }
 }
@@ -39,10 +40,11 @@ on end for Health, Position {
 
 - **Types:** `Int` (`5`), `Float` (`5.0`), `Bool` (`true` or `false`), `Str` (`"text"`, with `\n`, `\"` and `\\`) and `Entity` (`none` or `self`).
 - **Numbers never convert by themselves.** Use `float(i)` and `int(f)`, which cuts off the decimals. `dt` is a `Float`: the seconds that pass in this frame.
-- **Operators,** from loosest to tightest: `or`, `and`, `not`, `== != < <= > >=`, `+ -`, `* / %`. Both sides must have the same type. Arithmetic and order need numbers.
-- **`has Dead`** tells whether the entity has a component. **`event.amount`** is a field of the event in an `on` rule, and read-only.
-- `let d = Position.x * 2.0` names a value until the end of its block. It cannot be changed; use a field for that.
-- There are no functions, lists, `for` loops, random numbers or global variables. Text can only be stored and compared with `==` and `!=`.
+- **Operators,** from loosest to tightest: `or`, `and`, `not`, `== != < <= > >=`, `+ -`, `* / %`, and `-` in front of a value. Use parentheses for another order. Both sides must have the same type. Arithmetic and order need numbers.
+- **`has Dead`** tells whether the entity of the rule has a component. It cannot ask about another entity. **`event.amount`** is a field of the event in an `on` rule, and read-only.
+- `let d = Position.x * 2.0` names a value until the end of its block. It cannot be changed, and no inner block can use the name again. Use a field for what changes.
+- **Events need braces** in their declaration, and components too, even without fields. Rules outside a behavior need `for`. Two rules, or two fibers, cannot have the same name.
+- There is no `break`, `return`, `;`, `%=`, `1e3`, `.5` or `/* */`. There are no functions, lists, `for` loops, random numbers or global variables. Text can only be stored and compared with `==` and `!=`.
 
 ## Statements
 
@@ -51,19 +53,19 @@ on end for Health, Position {
 | `Health.value = 5`, also `+=`, `-=`, `*=`, `/=` | Changes a field at once. The component must be in the `for` list |
 | `if a { } else if b { } else { }` | Braces are required |
 | `add Poison { damage = 2 }`, `remove Poison` | Changes which components this entity has. If it has `Poison` already, `add` only sets the given fields |
-| `spawn { Position { x = 1.0 }, Dead }` | Creates an entity |
+| `spawn { Position { x = 1.0 }, Dead }` | Creates an entity. `self` in its fields is the entity of the rule |
 | `despawn` | Removes this entity. The body still runs to its end |
 | `emit hit { amount = 2 }` | Sends an event to this entity |
-| `emit hit { amount = 2 } to e` | Sends it to the entity `e` |
+| `emit hit { amount = 2 } to e` | Sends it to the entity `e`, or to nobody if `e` is `none` |
 | `broadcast hit` | Sends it to every entity |
-| `wait 0.5`, `wait until Health.value < 10` | Pauses. Only in a `fiber` |
+| `wait 0.5`, `wait until Health.value < 10` | Pauses for at least one frame. Only in a `fiber` |
 | `while a { }` | Repeats. Only in a `fiber` |
 
-Fields that you leave out get their default. `add`, `remove`, `spawn` and `despawn` take effect after the rule ran for all entities, and events arrive in the next frame. Rules run in the order in which they are written.
+Fields that you leave out get their default. `add`, `remove`, `spawn` and `despawn` take effect after the rule ran for all entities, and events arrive in the next frame. An `on` rule runs once for each event. Rules run in the order in which they are written.
 
 ## Doing something regularly
 
-Use a fiber with `while true` and `wait`. It ends when its entity no longer matches, and starts from the beginning if the entity matches again. Every pass of such a loop must reach a `wait`. The time counts from the frame that reaches the `wait`: at 60 frames per second, `wait 1.0` in frame 1 goes on in frame 61.
+Use a fiber with `while true` and `wait`. It ends when its entity no longer matches. Every pass of such a loop must reach a `wait`. The time counts from the frame that reaches the `wait`: at 60 frames per second, `wait 1.0` in frame 1 goes on in frame 61.
 
 ```aegine
 component Health { value = 50 }
@@ -78,16 +80,25 @@ fiber heal for Health without Dead {
 }
 ```
 
+## Entities that come and go
+
+Fibers and `on end` rules compare what matches at their turn with their turn before, once per frame:
+
+- When an entity matches again after a turn at which it did not, its fiber starts from the beginning.
+- If a component is removed and is back before the next turn, nothing starts or ends. So removing and adding `Slow` in one frame does not make it last longer.
+- If an entity appears and is gone before a rule has its first turn, its fibers and `on end` rules never run for it. Run at least one frame after you create an entity to test them.
+
 ## Behaviors
 
-A behavior is a component together with its rules. An entity has the behavior while it has the component. The rules need no `for`, because they always require the component and those after `for`.
+A behavior is a component together with its rules. An entity has the behavior while it has the component. The rules need no `for`, because they always require the component and those after `for`. They can add more with a `for` of their own.
 
 ```aegine
 component Speed { value = 4.0 }
-component Frozen {}
 
+// A change that is undone at the end must be made only once for each entity. With
+// "without Frozen", this fiber would start again after each time it was frozen.
 behavior Slow { factor = 0.5 } for Speed {
-    fiber run without Frozen {
+    fiber run {
         Speed.value *= Slow.factor
         wait 3.0
         remove Slow
@@ -135,13 +146,21 @@ rule explode for Bomb, Position {
 }
 ```
 
-- `by` lists one to three `Float` fields, which both entities must have.
+- `by` lists one to three `Float` fields, which both entities must have. `nearest` always needs it. In `each`, `by` and `within` go together.
+- `each` also visits the entity of the rule itself if it matches. `nearest` does not.
+- Searches by distance find entities where they were before the rule ran in this frame.
 - `e.Health.value` can be read and written if `Health` is in the block's `for` list. To add or remove a component of another entity, send it an event and let a rule react.
 - `wait` is not allowed inside these blocks.
 
 ## Several scripts
 
 A script can use the components of scripts loaded before it without declaring them. An event must be declared in every script that uses it, with the same fields in the same order.
+
+## Errors while a rule runs
+
+`Int` numbers that become too large, and `Int` division or `%` by zero, stop the body. What it changed before stays. A `rule` runs again in the next frame, but a fiber stays stopped until its entity matches again or a script is reloaded. `Float` division by zero gives infinity or "not a number" instead.
+
+These also stop a body: more than 10,000 steps without a `wait`, 10,000 events waiting for the next frame, and spawning with 100,000 entities alive.
 
 ## Common mistakes
 
@@ -157,4 +176,4 @@ wait 1.0                         // Only fibers can wait
 if 0 < Health.value < 9 {}       // Write: 0 < Health.value and Health.value < 9
 ```
 
-The words of the language, such as `end`, `to`, `by` and `with`, cannot name components, events, rules or values, but fields can have them. A body that takes more than 10,000 steps without a `wait` fails.
+The words of the language, such as `end`, `to`, `by` and `with`, cannot name components, events, rules or values, but fields can have them. Names have at most 200 bytes.

@@ -16,6 +16,8 @@ pub struct ScriptFile {
     seen: Option<Version>,
     /// Why the last poll could not read the file.
     failed: Option<io::ErrorKind>,
+    /// Whether to load the file even if it did not change.
+    again: bool,
 }
 
 /// Tells versions of a file apart without reading it: when it was modified, and
@@ -30,7 +32,15 @@ impl ScriptFile {
             read: None,
             seen: None,
             failed: None,
+            again: false,
         }
+    }
+
+    /// Lets `poll` load the file again even if it did not change, and report its
+    /// problems again. Useful if other scripts have changed.
+    pub fn load_again(&mut self) {
+        self.failed = None;
+        self.again = true;
     }
 
     /// Loads the file with `load` if it changed since the last time. Returns
@@ -51,7 +61,7 @@ impl ScriptFile {
             }
             Err(e) => {
                 let kind = e.kind();
-                let missing = kind == io::ErrorKind::NotFound && self.read.is_some();
+                let missing = kind == io::ErrorKind::NotFound && self.read.is_some() && !self.again;
                 if missing || self.failed.replace(kind) == Some(kind) {
                     return Ok(false);
                 }
@@ -68,12 +78,13 @@ impl ScriptFile {
         let version = self.version()?;
         let settled = self.read.is_none() || self.seen == Some(version) && !just_emptied(version);
         self.seen = Some(version);
-        if !settled || self.read == Some(version) {
+        if !settled || self.read == Some(version) && !self.again {
             return Ok(None);
         }
         let src = std::fs::read(&self.path)?;
         // Before the text is checked, so that it is not read again.
         self.read = Some(version);
+        self.again = false;
         self.failed = None;
         let src = String::from_utf8(src);
         let invalid = |_| io::Error::new(io::ErrorKind::InvalidData, "the file is not UTF-8");

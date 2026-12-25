@@ -23,6 +23,9 @@ const SYMBOLS: [&str; 22] = [
     "+", "-", "*", "/", "%",
 ];
 
+/// How long a name can be, in bytes.
+const MAX_NAME: usize = 200;
+
 /// Splits `src` into tokens. The last token is always `Eof`.
 pub(crate) fn lex(src: &str) -> Result<Vec<Token>, Diagnostic> {
     let mut lexer = Lexer {
@@ -89,6 +92,11 @@ impl<'a> Lexer<'a> {
         };
         if is_name_start(c) {
             let name = self.take_while(|c| is_name_start(c) || c.is_alphanumeric());
+            // Rules and errors repeat names, so long ones could fill the memory.
+            if name.len() > MAX_NAME {
+                let message = format!("a name can have at most {MAX_NAME} bytes");
+                return Err(Diagnostic::new(self.pos, message));
+            }
             return Ok(TokenKind::Ident(name.to_owned()));
         }
         if c.is_ascii_digit() {
@@ -186,6 +194,13 @@ mod tests {
                 Eof,
             ]
         );
+    }
+
+    #[test]
+    fn names_have_a_limit() {
+        let name = "x".repeat(MAX_NAME);
+        assert_eq!(lex(&name).unwrap().len(), 2);
+        assert!(lex(&format!("{name}x")).is_err());
     }
 
     #[test]
