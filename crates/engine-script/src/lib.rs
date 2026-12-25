@@ -12,7 +12,7 @@ mod near;
 mod parser;
 mod run;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use engine_core::{ComponentId, FieldDef, Schema, Value, World};
@@ -60,6 +60,29 @@ pub fn compile(src: &str, world: &mut World) -> Result<Program, Vec<Diagnostic>>
     compiled.events.extend(events);
     compiled.fixed.extend(used);
     Ok(Program { rules })
+}
+
+/// The events that scripts in this world declare, sorted by name.
+pub fn event_schemas(world: &World) -> Vec<&Schema> {
+    let Some(compiled) = world.resource::<Compiled>() else {
+        return Vec::new();
+    };
+    // Scripts that declare the same event declare the same fields.
+    let all = compiled.events.iter().chain(&compiled.live.events);
+    let by_name: BTreeMap<&String, &Schema> = all.map(|(name, s)| (name, &**s)).collect();
+    by_name.into_values().collect()
+}
+
+/// The name of a script given to `load`, for the number in `RuntimeError`.
+/// `None` for scripts from `compile`.
+pub fn script_name(world: &World, script: u32) -> Option<&str> {
+    world.resource::<Compiled>()?.live.name(script)
+}
+
+/// The names of all scripts given to `load`, in the order they run.
+pub fn script_names(world: &World) -> Vec<&str> {
+    let compiled = world.resource::<Compiled>();
+    compiled.map_or(Vec::new(), |c| c.live.names().collect())
 }
 
 /// What scripts brought into a world.

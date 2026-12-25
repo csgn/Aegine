@@ -2,7 +2,10 @@ mod common;
 
 use common::{id, spawn};
 use engine_core::{Entity, Event, Schedule, Value, World};
-use engine_script::{compile, load, runtime_errors, FileError, RuntimeErrorKind, ScriptFile};
+use engine_script::{
+    compile, event_schemas, load, runtime_errors, script_name, script_names, FileError,
+    RuntimeErrorKind, ScriptFile,
+};
 
 const DT: f64 = 0.1;
 
@@ -582,4 +585,55 @@ fn files_are_loaded_again_when_they_change() {
     assert!(!file.poll(&mut g.w, &mut g.s).unwrap());
     g.steps(1);
     assert_eq!(g.get(e, "A.n"), Value::Int(200));
+}
+
+#[test]
+fn event_schemas_lists_events_of_all_scripts() {
+    let (mut w, mut s) = (World::new(), Schedule::default());
+    assert!(event_schemas(&w).is_empty());
+    let src = "event b { x = 1 }";
+    compile(src, &mut w).unwrap().install(&mut s);
+    load("s", "event a {} event b { x = 1 }", &mut w, &mut s).unwrap();
+    let events = event_schemas(&w);
+    let names: Vec<_> = events.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(names, ["a", "b"]);
+    let [x] = &events[1].fields[..] else { panic!() };
+    assert_eq!((x.name.as_str(), &x.default), ("x", &Value::Int(1)));
+}
+
+#[test]
+fn event_schemas_follow_an_edit() {
+    let (mut w, mut s) = (World::new(), Schedule::default());
+    let fields = |w: &World| -> Vec<String> {
+        let events = event_schemas(w);
+        events[0].fields.iter().map(|f| f.name.clone()).collect()
+    };
+    load("s", "event e { x = 1, y = 2 }", &mut w, &mut s).unwrap();
+    assert_eq!(fields(&w), ["x", "y"]);
+    load("s", "event e { y = 2 }", &mut w, &mut s).unwrap();
+    assert_eq!(fields(&w), ["y"]);
+    load("s", "event e { z = 2 } rule", &mut w, &mut s).unwrap_err();
+    assert_eq!(fields(&w), ["y"]);
+}
+
+#[test]
+fn scripts_have_names() {
+    let (mut w, mut s) = (World::new(), Schedule::default());
+    assert!(script_names(&w).is_empty());
+    let first = compile("component A { x = 0 }", &mut w).unwrap();
+    first.install(&mut s);
+    load("one", "", &mut w, &mut s).unwrap();
+    let src = "rule fail for A { A.x = 1 / A.x }";
+    load("two", src, &mut w, &mut s).unwrap();
+    assert_eq!(script_names(&w), ["one", "two"]);
+    let names = [0, 1, 2, 3].map(|i| script_name(&w, i));
+    assert_eq!(names, [None, Some("one"), Some("two"), None]);
+
+    let e = w.spawn();
+    w.add(e, w.registry.id("A").unwrap()).unwrap();
+    s.step(&mut w, 0.1);
+    let [error] = runtime_errors(&w) else {
+        panic!()
+    };
+    assert_eq!(script_name(&w, error.script), Some("two"));
 }

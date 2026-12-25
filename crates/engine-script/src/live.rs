@@ -44,6 +44,17 @@ pub(crate) struct Live {
     pub(crate) events: Events,
 }
 
+impl Live {
+    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
+        self.scripts.iter().map(|s| s.name.as_str())
+    }
+
+    pub(crate) fn name(&self, script: u32) -> Option<&str> {
+        let found = self.scripts.iter().find(|s| s.index == script);
+        found.map(|s| s.name.as_str())
+    }
+}
+
 struct LiveScript {
     name: String,
     index: u32,
