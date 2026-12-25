@@ -19,7 +19,7 @@ use engine_core::{ComponentId, FieldDef, Schema, Value, World};
 
 pub use diagnostic::{Diagnostic, Pos};
 pub use file::{FileError, ScriptFile};
-pub use live::{check_script, load, LoadError};
+pub use live::{check_script, load, LoadError, ScriptText};
 pub use run::{
     runtime_errors, Program, RuntimeError, RuntimeErrorKind, MAX_ENTITIES, MAX_FRAME_COMMANDS,
     MAX_FRAME_STEPS, MAX_PENDING_ENDS, MAX_PENDING_EVENTS, MAX_STEPS,
@@ -86,6 +86,11 @@ pub fn script_name(world: &World, script: u32) -> Option<&str> {
 pub fn script_names(world: &World) -> Vec<&str> {
     let compiled = world.resource::<Compiled>();
     compiled.map_or(Vec::new(), |c| c.live.running().collect())
+}
+
+/// The text of a script from `load`. `None` if there is no script with this name.
+pub fn script_text<'a>(world: &'a World, name: &str) -> Option<ScriptText<'a>> {
+    world.resource::<Compiled>()?.live.text(name)
 }
 
 /// The names of the scripts whose latest version has errors, so that it waits.

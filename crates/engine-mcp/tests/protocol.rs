@@ -215,6 +215,7 @@ fn reading_only_hides_the_other_tools() {
             "get",
             "errors",
             "script_guide",
+            "read_script",
             "check_script"
         ]
     );
@@ -228,5 +229,5 @@ fn reading_only_hides_the_other_tools() {
 
     let mut c = Client::new(Access::Control);
     let list = c.request("tools/list", json!({}));
-    assert_eq!(tool_names(&list).len(), 13);
+    assert_eq!(tool_names(&list).len(), 14);
 }

@@ -691,6 +691,17 @@ fn long_names_are_not_repeated() {
             json!({"entity": e, "components": {"Health": { &long: 1 }}}),
         ),
         ("emit", json!({ "event": long })),
+        ("read_script", json!({ "name": long })),
+        ("step", json!({"until": { &long: 1 }})),
+        ("step", json!({"until": {"with": [long]}})),
+        (
+            "step",
+            json!({"until": {"where": [{"component": "Health", "field": long, "op": "==", "value": 1}]}}),
+        ),
+        (
+            "step",
+            json!({"until": {"where": [{"component": "Health", "field": "value", "op": long, "value": 1}]}}),
+        ),
         ("load_script", json!({"name": long, "source": ""})),
         ("load_script", json!({"name": "x", "source": source})),
     ] {
@@ -752,4 +763,177 @@ fn scripts_can_be_checked_without_loading_them() {
     assert_eq!((c.call("describe", json!({})), c.w.dump()), before);
     let no_name = json!({"name": "", "source": ""});
     assert!(error(&mut c, "check_script", no_name).contains("name"));
+}
+
+#[test]
+fn loaded_scripts_can_be_read() {
+    let mut c = game();
+    let read = |c: &mut Client, name: &str| c.call("read_script", json!({ "name": name }));
+    let running = json!({"source": GAME, "waiting": null});
+    assert_eq!(read(&mut c, "game"), Ok(running));
+    error(
+        &mut c,
+        "load_script",
+        json!({"name": "game", "source": "rule"}),
+    );
+    let waiting = json!({"source": GAME, "waiting": "rule"});
+    assert_eq!(read(&mut c, "game"), Ok(waiting));
+    let unknown = read(&mut c, "gome").unwrap_err();
+    assert!(
+        unknown.contains("'gome'") && unknown.contains("game"),
+        "{unknown}"
+    );
+    // An empty script is a removed one.
+    c.call("load_script", json!({"name": "game", "source": ""}))
+        .unwrap();
+    assert!(read(&mut c, "game").is_err());
+    let long = format!("// {}", "x".repeat(300_000));
+    c.call("load_script", json!({"name": "long", "source": long}))
+        .unwrap();
+    assert!(read(&mut c, "long").unwrap_err().contains("262144"));
+}
+
+const COUNTER: &str = "
+component Count { n = 0, half = 0.0, last = 100 }
+component Done {}
+component Mark { of = none, text = \"a\" }
+rule count for Count {
+    Count.n += 1
+    Count.half += 0.5
+    if Count.n == 5 { add Done }
+    if Count.n == Count.last { despawn }
+}
+";
+
+fn counter() -> Client {
+    let mut c = Client::new(Access::Control);
+    let script = json!({"name": "count", "source": COUNTER});
+    c.call("load_script", script).unwrap();
+    c
+}
+
+fn step_until(c: &mut Client, until: Json) -> (Json, Json, Json) {
+    let answer = c
+        .call("step", json!({"frames": 50, "until": until}))
+        .unwrap();
+    let part = |name: &str| answer.get(name).cloned().expect(name);
+    (part("frames"), part("stopped"), part("found"))
+}
+
+#[test]
+fn steps_stop_at_a_condition() {
+    let compare = |field: &str, op: &str, value: Json| json!([{"component": "Count", "field": field, "op": op, "value": value}]);
+    for (until, frames) in [
+        (json!({"with": ["Done"]}), 5),
+        (json!({"with": ["Count"], "without": ["Done"]}), 1),
+        (
+            json!({"with": ["Count"], "without": ["Done"], "none": true}),
+            5,
+        ),
+        (json!({"where": compare("n", "==", json!(7))}), 7),
+        (json!({"where": compare("n", ">", json!(7))}), 8),
+        (json!({"where": compare("n", ">=", json!(7))}), 7),
+        (json!({"where": compare("n", "!=", json!(1))}), 2),
+        (
+            json!({"where": compare("n", "<", json!(1)), "none": true}),
+            1,
+        ),
+        (
+            json!({"where": compare("half", "<=", json!(2)), "none": true}),
+            5,
+        ),
+        (
+            json!({"where": compare("half", ">=", json!(3)), "with": ["Done"]}),
+            6,
+        ),
+    ] {
+        let mut c = counter();
+        spawn(&mut c, json!({"Mark": {}}));
+        let e = spawn(&mut c, json!({"Count": {}}));
+        let found = if until["none"] == true { Json::Null } else { e };
+        let want = (json!(frames), json!("condition"), found);
+        assert_eq!(step_until(&mut c, until.clone()), want, "{until}");
+        let world = c.call("describe", json!({})).unwrap();
+        assert_eq!(world["frame"], frames);
+    }
+    // It never becomes true.
+    let mut c = counter();
+    let never = json!({"with": ["Done"]});
+    assert_eq!(
+        step_until(&mut c, never),
+        (json!(50), Json::Null, Json::Null)
+    );
+    // It becomes true in the last frame.
+    spawn(&mut c, json!({"Count": {}}));
+    let last = json!({"frames": 5, "until": {"with": ["Done"]}});
+    assert_eq!(c.call("step", last).unwrap()["stopped"], "condition");
+}
+
+#[test]
+fn steps_can_watch_one_entity() {
+    let mut c = counter();
+    spawn(&mut c, json!({"Count": {"n": 3}}));
+    let e = spawn(&mut c, json!({"Count": {"last": 9}}));
+    let done = json!({"entity": e, "with": ["Done"]});
+    assert_eq!(
+        step_until(&mut c, done),
+        (json!(5), json!("condition"), e.clone())
+    );
+    // It is gone before it matches.
+    let count = json!({"component": "Count", "field": "n", "op": ">", "value": 20});
+    let never = json!({"entity": e, "where": [count]});
+    assert_eq!(
+        step_until(&mut c, never),
+        (json!(4), json!("entity is gone"), Json::Null)
+    );
+    let dead = json!({"until": {"entity": e, "none": true}});
+    assert!(error(&mut c, "step", dead).contains("dead"));
+
+    let e = spawn(&mut c, json!({"Count": {"last": 9}}));
+    let gone = json!({"entity": e, "none": true});
+    assert_eq!(
+        step_until(&mut c, gone),
+        (json!(9), json!("condition"), Json::Null)
+    );
+
+    let e = spawn(&mut c, json!({"Count": {}}));
+    let text = json!({"component": "Mark", "field": "text", "op": "==", "value": "a"});
+    let of = json!({"component": "Mark", "field": "of", "op": "==", "value": e});
+    let mark = spawn(&mut c, json!({"Mark": {"of": e}}));
+    let both = json!({"where": [text, of]});
+    assert_eq!(
+        step_until(&mut c, both),
+        (json!(1), json!("condition"), mark)
+    );
+}
+
+#[test]
+fn wrong_conditions_run_no_frame() {
+    let mut c = counter();
+    let where_ = |field: &str, op: &str, value: Json| {
+        let part = json!({"component": "Count", "field": field, "op": op, "value": value});
+        json!({ "where": [part] })
+    };
+    let text = json!({"component": "Mark", "field": "text", "op": "<", "value": "b"});
+    for (until, part) in [
+        (json!(1), "object"),
+        (json!({}), "empty"),
+        (json!({"whit": []}), "'whit'"),
+        (json!({"with": "Count"}), "with"),
+        (json!({"with": ["Cuont"]}), "'Cuont'"),
+        (json!({"entity": 1}), "entity"),
+        (json!({"entity": {"id": 9, "gen": 0}}), "dead"),
+        (json!({"with": [], "none": 1}), "none"),
+        (json!({"where": {}}), "where"),
+        (json!({"where": [1]}), "where"),
+        (json!({"where": [{"component": "Count"}]}), "where"),
+        (where_("m", "==", json!(1)), "'m'"),
+        (where_("n", "=", json!(1)), "'='"),
+        (where_("n", "==", json!("1")), "int"),
+        (json!({"where": [text]}), "number"),
+    ] {
+        let error = error(&mut c, "step", json!({ "until": until }));
+        assert!(error.contains(part), "{until}: {error}");
+    }
+    assert_eq!(c.call("describe", json!({})).unwrap()["frame"], 0);
 }

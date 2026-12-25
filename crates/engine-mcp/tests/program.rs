@@ -192,7 +192,7 @@ fn reads_only_if_told_so() {
     let params = json!({ "_meta": meta("2026-07-28") });
     let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": params});
     let list = p.ask(list);
-    assert_eq!(common::tool_names(&list).len(), 6);
+    assert_eq!(common::tool_names(&list).len(), 7);
     assert_eq!(p.end(), Some(0));
 }
 

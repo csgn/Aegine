@@ -4,7 +4,7 @@ use common::{id, spawn};
 use engine_core::{Entity, Event, Schedule, Value, World};
 use engine_script::{
     check_script, compile, event_schemas, load, runtime_errors, script_name, script_names,
-    waiting_scripts, FileError, RuntimeErrorKind, ScriptFile,
+    script_text, waiting_scripts, FileError, RuntimeErrorKind, ScriptFile,
 };
 
 const DT: f64 = 0.1;
@@ -701,4 +701,20 @@ fn checking_keeps_scripts_that_wait() {
     assert_eq!(waiting_scripts(&w), ["b"]);
     load("a", "component A {} component B {}", &mut w, &mut s).unwrap();
     assert_eq!(s.names().collect::<Vec<_>>(), ["r"]);
+}
+
+#[test]
+fn the_text_of_scripts_can_be_read() {
+    let (mut w, mut s) = (World::new(), Schedule::default());
+    assert_eq!(script_text(&w, "a"), None);
+    let old = "component A {} // first";
+    load("a", old, &mut w, &mut s).unwrap();
+    let text = script_text(&w, "a").unwrap();
+    assert_eq!((text.running, text.latest), (Some(old), old));
+    load("a", "rule", &mut w, &mut s).unwrap_err();
+    let text = script_text(&w, "a").unwrap();
+    assert_eq!((text.running, text.latest), (Some(old), "rule"));
+    load("b", "event", &mut w, &mut s).unwrap_err();
+    let text = script_text(&w, "b").unwrap();
+    assert_eq!((text.running, text.latest), (None, "event"));
 }

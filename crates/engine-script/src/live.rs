@@ -34,6 +34,15 @@ impl fmt::Display for LoadError {
 
 impl std::error::Error for LoadError {}
 
+/// The text of a script given to `load`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ScriptText<'a> {
+    /// `None` until a version without errors was loaded.
+    pub running: Option<&'a str>,
+    /// The version loaded last. If it is not the running one, it waits.
+    pub latest: &'a str,
+}
+
 /// Everything loaded into a world.
 #[derive(Default)]
 pub(crate) struct Live {
@@ -54,6 +63,14 @@ impl Live {
     pub(crate) fn waiting(&self) -> impl Iterator<Item = &str> {
         let waits = |s: &&LiveScript| s.running.as_ref() != Some(&s.latest);
         self.scripts.iter().filter(waits).map(|s| s.name.as_str())
+    }
+
+    pub(crate) fn text(&self, name: &str) -> Option<ScriptText<'_>> {
+        let script = self.scripts.iter().find(|s| s.name == name)?;
+        Some(ScriptText {
+            running: script.running.as_ref().map(|s| s.text.as_str()),
+            latest: &script.latest.text,
+        })
     }
 
     pub(crate) fn name(&self, script: u32) -> Option<&str> {

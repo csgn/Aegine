@@ -6,11 +6,12 @@ use std::time::{Duration, Instant};
 
 use engine_core::{ComponentId, EcsError, Entity, Event, Schedule, Schema, Value, World};
 use engine_script::{
-    check_script, event_schemas, load, runtime_errors, script_name, script_names, waiting_scripts,
-    RuntimeError, LANGUAGE, MAX_ENTITIES, MAX_PENDING_EVENTS,
+    check_script, event_schemas, load, runtime_errors, script_name, script_names, script_text,
+    waiting_scripts, RuntimeError, LANGUAGE, MAX_ENTITIES, MAX_PENDING_EVENTS,
 };
 use serde_json::{json, Map, Value as Json};
 
+use crate::until::{self, Until};
 use crate::values::{self, shorten, MAX_NAME};
 use crate::Access;
 
@@ -96,6 +97,14 @@ const TOOLS: &[Tool] = &[
         run: |_| Ok(LANGUAGE.to_owned()),
     },
     Tool {
+        name: "read_script",
+        access: Access::Read,
+        description: "Returns the source of a script that `describe` lists. `waiting` is a newer \
+            version that has errors and does not run, or null.",
+        arguments: || (json!({"name": {"type": "string"}}), &["name"]),
+        run: read_script,
+    },
+    Tool {
         name: "check_script",
         access: Access::Read,
         description: "Finds the errors that `load_script` would find with the same arguments, \
@@ -161,9 +170,12 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "step",
         access: Access::Control,
-        description: "Runs frames. Stops early if this takes more than about 5 seconds: `frames` \
-            in the answer tells how many ran. The answer also lists the same errors as \
-            `errors`.",
+        description: "Runs frames. To find out when something happens, give a condition in \
+            `until`: then it stops after the first frame in which this is true. In the answer, \
+            `frames` tells how many ran, `found` which entity matched, and `stopped` why it did \
+            not go on: \"condition\", \"entity is gone\" if the one in `until` no longer exists, \
+            \"time limit\" after about 5 seconds, or null if all frames ran. The answer also \
+            lists the same errors as `errors`.",
         arguments: || {
             let dt = json!({
                 "type": "number",
@@ -177,7 +189,12 @@ const TOOLS: &[Tool] = &[
                 "maximum": MAX_FRAMES,
                 "default": 1,
             });
-            (json!({"frames": frames, "dt": dt}), &[])
+            let until = until::schema(
+                entity("Only this entity"),
+                names("Only entities that have all of these components"),
+                names("Only entities that have none of these components"),
+            );
+            (json!({"frames": frames, "dt": dt, "until": until}), &[])
         },
         run: step,
     },
@@ -366,16 +383,7 @@ impl Call<'_> {
 
     /// Components from a list of names, which may be missing.
     fn listed(&self, name: &str) -> Result<Vec<ComponentId>, String> {
-        let Some(json) = self.arguments.get(name) else {
-            return Ok(Vec::new());
-        };
-        let wrong = || format!("'{name}' must be a list of component names");
-        let names = json.as_array().ok_or_else(wrong)?;
-        let component = |json: &Json| {
-            let name = json.as_str().ok_or_else(wrong)?;
-            values::component(self.world, name)
-        };
-        names.iter().map(component).collect()
+        values::listed(self.world, self.arguments, name)
     }
 
     fn components(&self) -> Result<Vec<Init>, String> {
@@ -657,14 +665,30 @@ fn step(call: &mut Call) -> Answer {
             dt.ok_or("'dt' must be a number above 0 and at most 1")?
         }
     };
+    let until = call.arguments.get("until");
+    let until = until
+        .map(|json| Until::read(call.world, json))
+        .transpose()?;
     let start = Instant::now();
-    let mut ran = 0;
+    let (mut ran, mut found, mut stopped) = (0, None, None);
     while ran < frames {
         call.schedule.step(call.world, dt);
         ran += 1;
         call.tools.frame += 1;
         call.tools.time += dt;
-        if start.elapsed() >= call.tools.time_limit {
+        if let Some(until) = &until {
+            found = until.find(call.world);
+            if found.is_some() != until.none {
+                stopped = Some("condition");
+                break;
+            }
+            if until.entity.is_some_and(|e| !call.world.is_alive(e)) {
+                stopped = Some("entity is gone");
+                break;
+            }
+        }
+        if ran < frames && start.elapsed() >= call.tools.time_limit {
+            stopped = Some("time limit");
             break;
         }
     }
@@ -674,7 +698,8 @@ fn step(call: &mut Call) -> Answer {
         "frame": call.tools.frame,
         "time": call.tools.time,
         "entities": call.world.entity_count(),
-        "stopped": (ran < frames).then_some("time limit"),
+        "stopped": stopped,
+        "found": found.map(values::entity),
         "errors": errors,
         "omitted": omitted,
     });
@@ -688,6 +713,24 @@ fn named_source(call: &Call) -> Result<(String, String), String> {
         return Err(format!("'name' must have 1 to {MAX_SCRIPT_NAME} bytes"));
     }
     Ok((name.to_owned(), source.to_owned()))
+}
+
+fn read_script(call: &mut Call) -> Answer {
+    let name = call.text("name")?;
+    let world = &*call.world;
+    let known = || {
+        script_names(world)
+            .into_iter()
+            .chain(waiting_scripts(world))
+    };
+    let text = script_text(world, name).filter(|_| known().any(|n| n == name));
+    let text = text.ok_or_else(|| values::unknown("script", name, known()))?;
+    let waiting = Some(text.latest).filter(|&latest| text.running != Some(latest));
+    let answer = json!({"source": text.running, "waiting": waiting}).to_string();
+    if answer.len() > MAX_ANSWER {
+        return Err(format!("the source takes more than {MAX_ANSWER} bytes"));
+    }
+    Ok(answer)
 }
 
 fn check(call: &mut Call) -> Answer {

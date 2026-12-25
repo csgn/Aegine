@@ -1,7 +1,7 @@
 //! Values, entities and schemas as JSON.
 
 use engine_core::{ComponentId, Entity, FieldDef, FieldType, Schema, Value, World};
-use serde_json::{json, Value as Json};
+use serde_json::{json, Map, Value as Json};
 
 pub(crate) fn entity(e: Entity) -> Json {
     json!({"id": e.index, "gen": e.generation})
@@ -104,6 +104,21 @@ pub(crate) fn read_fields(
         Ok((index, value))
     };
     fields.iter().map(read).collect()
+}
+
+/// Reads the components in the list called `name`, which may be missing.
+pub(crate) fn listed(
+    world: &World,
+    parts: &Map<String, Json>,
+    name: &str,
+) -> Result<Vec<ComponentId>, String> {
+    let Some(json) = parts.get(name) else {
+        return Ok(Vec::new());
+    };
+    let wrong = || format!("'{name}' must be a list of component names");
+    let names = json.as_array().ok_or_else(wrong)?;
+    let read = |json: &Json| component(world, json.as_str().ok_or_else(wrong)?);
+    names.iter().map(read).collect()
 }
 
 pub(crate) fn component(world: &World, name: &str) -> Result<ComponentId, String> {
