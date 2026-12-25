@@ -196,6 +196,12 @@ impl World {
         self.events.swap();
     }
 
+    /// Sorted. Empty if `e` is dead.
+    pub(crate) fn components_of(&self, e: Entity) -> &[ComponentId] {
+        self.locate(e)
+            .map_or(&[], |at| &self.archetypes[at.archetype].key)
+    }
+
     fn locate(&self, e: Entity) -> Result<Location, EcsError> {
         if self.is_alive(e) {
             Ok(self.locations[e.index as usize])

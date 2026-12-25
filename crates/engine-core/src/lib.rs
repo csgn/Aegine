@@ -7,6 +7,7 @@ mod command;
 mod component;
 mod entity;
 mod event;
+mod inspect;
 mod resource;
 mod schedule;
 mod storage;

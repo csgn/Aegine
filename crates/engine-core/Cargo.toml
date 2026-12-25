@@ -5,3 +5,4 @@ edition = "2021"
 
 [dependencies]
 engine-derive = { path = "../engine-derive" }
+serde_json = "1"
