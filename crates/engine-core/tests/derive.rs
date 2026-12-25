@@ -70,3 +70,18 @@ fn derived_components_work_in_a_world() {
     assert_eq!(w.get_field(e, label, "size"), Ok(Value::Float(1.5)));
     assert_eq!(w.query(&[grounded], &[]), [e]);
 }
+
+macro_rules! component {
+    ($name:ident, $ty:ty) => {
+        #[derive(Reflect, Default)]
+        struct $name {
+            x: $ty,
+        }
+    };
+}
+component!(FromMacro, f64);
+
+#[test]
+fn field_type_may_come_from_a_macro() {
+    assert_eq!(FromMacro::default().get("x"), Some(Value::Float(0.0)));
+}

@@ -98,6 +98,10 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
 
 /// The `Value` variant that holds a field of type `ty`.
 fn value_variant(ty: &Type) -> syn::Result<Ident> {
+    // A type passed through a `macro_rules!` `$t:ty` arrives in an invisible group.
+    if let Type::Group(group) = ty {
+        return value_variant(&group.elem);
+    }
     if let Type::Path(path) = ty {
         if let Some(last) = path.path.segments.last() {
             let variant = match last.ident.to_string().as_str() {
