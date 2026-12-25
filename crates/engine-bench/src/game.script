@@ -1,0 +1,58 @@
+component Position { x = 0.0 }
+component Velocity { x = 0.0 }
+component Health { value = 3 }
+component Enemy {}
+component Dead {}
+component Bullet { owner = none, damage = 1 }
+event hit { amount = 1, by = none }
+
+rule move for Position, Velocity without Dead {
+    Position.x += Velocity.x * dt
+    if Position.x > 100.0 or Position.x < -100.0 { Velocity.x = -Velocity.x }
+}
+
+behavior Turret { target = none, best = 0.0 } for Position {
+    rule aim {
+        Turret.target = none
+        each e for Position, Enemy without Dead {
+            let d = e.Position.x - Position.x
+            if Turret.target == none or d * d < Turret.best {
+                Turret.target = e
+                Turret.best = d * d
+            }
+        }
+    }
+    fiber shoot {
+        while true {
+            wait 0.25
+            with Turret.target as t for Position {
+                spawn { Position { x = t.Position.x }, Bullet { owner = self }, Lifetime { left = 0.5 } }
+            }
+        }
+    }
+}
+
+rule collide for Bullet, Position {
+    each e for Position, Enemy, Health without Dead {
+        let d = e.Position.x - Position.x
+        if d * d < 0.01 {
+            emit hit { amount = Bullet.damage, by = Bullet.owner } to e
+            despawn
+        }
+    }
+}
+
+on hit for Health without Dead {
+    Health.value -= event.amount
+    if Health.value <= 0 { add Dead }
+}
+
+fiber revive for Dead, Health {
+    wait 1.0
+    Health.value = 3
+    remove Dead
+}
+
+behavior Lifetime { left = 1.0 } {
+    fiber expire { wait Lifetime.left despawn }
+}

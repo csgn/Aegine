@@ -22,11 +22,18 @@ impl Schedule {
 
     /// Runs one frame. `dt` always comes from the caller, never from a clock.
     pub fn step(&mut self, w: &mut World, dt: f64) {
+        self.step_with(w, dt, |_, _| {});
+    }
+
+    /// Like `step`, but calls `after` with the name of each system once the
+    /// system has run and its commands are applied. Use it to measure systems.
+    pub fn step_with(&mut self, w: &mut World, dt: f64, mut after: impl FnMut(&str, &World)) {
         w.swap_events();
         let mut commands = Commands::default();
-        for (_, system) in &mut self.systems {
+        for (name, system) in &mut self.systems {
             system(w, &mut commands, dt);
             commands.apply(w);
+            after(name, w);
         }
     }
 }

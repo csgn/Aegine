@@ -159,3 +159,15 @@ fn add_with_overwrites_only_given_fields_and_ignores_the_dead() {
     assert_eq!(w.get_field(a, pos, "x"), Ok(Value::Float(5.0)));
     assert_eq!(w.entity_count(), 1);
 }
+
+#[test]
+fn step_with_reports_each_system_after_its_commands() {
+    let (mut w, mut s) = (World::new(), Schedule::default());
+    s.add("one", |_, c, _| c.spawn(Vec::new()));
+    s.add("two", |_, c, _| c.spawn(Vec::new()));
+    let mut seen = Vec::new();
+    s.step_with(&mut w, 0.1, |name, w| {
+        seen.push((name.to_owned(), w.entity_count()));
+    });
+    assert_eq!(seen, [("one".into(), 1), ("two".into(), 2)]);
+}
