@@ -8,7 +8,7 @@ use crate::lexer::{lex, Token, TokenKind};
 const MAX_DEPTH: usize = 64;
 
 /// Words that cannot name a component, event, rule or local.
-const RESERVED: [&str; 40] = [
+const RESERVED: [&str; 41] = [
     "component",
     "event",
     "rule",
@@ -49,6 +49,7 @@ const RESERVED: [&str; 40] = [
     "by",
     "within",
     "sqrt",
+    "random",
 ];
 
 /// Binary operators, from the loosest level to the tightest.
@@ -300,6 +301,17 @@ impl Parser {
                 let kind = function(Box::new(inner));
                 return Ok((Expr { kind, pos }, height));
             }
+        }
+        if self.eat("random") {
+            self.expect("(")?;
+            let (low, left) = self.measured_expr()?;
+            self.expect(",")?;
+            let (high, right) = self.measured_expr()?;
+            self.expect(")")?;
+            let height = left.max(right) + 1;
+            self.check_depth(height)?;
+            let kind = ExprKind::Random(Box::new(low), Box::new(high));
+            return Ok((Expr { kind, pos }, height));
         }
         let kind = if self.eat("dt") {
             ExprKind::Dt
@@ -709,6 +721,7 @@ mod tests {
             } => format!("{}.{}.{}", name.text, component.text, field.text),
             ExprKind::EventField(field) => format!("event.{}", field.text),
             ExprKind::Has(name) => format!("(has {})", name.text),
+            ExprKind::Random(low, high) => format!("random({}, {})", show(low), show(high)),
             ExprKind::Convert(FieldType::Int, e) => format!("int({})", show(e)),
             ExprKind::Convert(_, e) => format!("float({})", show(e)),
             ExprKind::Unary(UnaryOp::Neg, e) => format!("(neg {})", show(e)),
@@ -739,6 +752,7 @@ mod tests {
             ("not a == b and c or d", "(((not (a == b)) and c) or d)"),
             ("-a * -2", "((neg a) * -2)"),
             ("-sqrt(a + b) * 2", "((neg sqrt((a + b))) * 2)"),
+            ("-random(1, a + b) * 2", "((neg random(1, (a + b))) * 2)"),
             ("a-1", "(a - 1)"),
             (
                 "has Dead or event.amount > int(P.x)",

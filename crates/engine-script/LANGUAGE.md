@@ -40,11 +40,12 @@ on end for Health, Position {
 
 - **Types:** `Int` (`5`), `Float` (`5.0`), `Bool` (`true` or `false`), `Str` (`"text"`, with `\n`, `\"` and `\\`) and `Entity` (`none` or `self`).
 - **Numbers never convert by themselves.** Use `float(i)` and `int(f)`, which cuts off the decimals. `sqrt(f)` is the square root of a `Float`. `dt` is a `Float`: the seconds that pass in this frame.
+- **Random numbers:** `random(1, 6)` gives a whole number from 1 to 6. `random(0.0, 2.0)` gives a `Float` from 0.0 to just below 2.0. Each use gives another number, but the same seed always gives the same game. The program that runs the script sets the seed.
 - **Operators,** from loosest to tightest: `or`, `and`, `not`, `== != < <= > >=`, `+ -`, `* / %`, and `-` in front of a value. Use parentheses for another order. Both sides must have the same type. Arithmetic and order need numbers.
 - **`has Dead`** tells whether the entity of the rule has a component. It cannot ask about another entity. **`event.amount`** is a field of the event in an `on` rule, and read-only.
 - `let d = Position.x * 2.0` names a value until the end of its block. It cannot be changed, and no inner block can use the name again. Use a field for what changes.
 - **Events need braces** in their declaration, and components too, even without fields. Rules outside a behavior need `for`. Two rules, or two fibers, cannot have the same name.
-- There is no `break`, `return`, `;`, `%=`, `1e3`, `.5` or `/* */`. You cannot write functions, and there are no lists, `for` loops, random numbers or global variables. Text can only be stored and compared with `==` and `!=`.
+- There is no `break`, `return`, `;`, `%=`, `1e3`, `.5` or `/* */`. You cannot write functions, and there are no lists, `for` loops or global variables. Text can only be stored and compared with `==` and `!=`.
 
 ## Statements
 

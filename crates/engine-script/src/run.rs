@@ -15,6 +15,7 @@ use crate::code::{
 use crate::diagnostic::Pos;
 use crate::fiber::Progress;
 use crate::near::{Points, Position};
+use crate::random::Random;
 
 /// Scripts cannot emit while this many events await the next frame. It keeps
 /// handlers that emit their own event from exhausting memory.
@@ -187,6 +188,9 @@ impl RuleSystem {
 
     /// Runs one frame.
     fn step(&self, progress: &mut Progress, world: &mut World, commands: &mut Commands, dt: f64) {
+        if world.resource::<Random>().is_none() {
+            world.insert_resource(Random::default());
+        }
         let mut usage = Usage::default();
         if let Err(failure) = self.run(progress, world, commands, dt, &mut usage) {
             self.report(world, failure, None);
@@ -746,6 +750,17 @@ impl Body<'_> {
                 (FieldType::Float, Value::Int(v)) => Value::Float(v as f64),
                 _ => return Err(at(TYPE_MISMATCH)),
             },
+            ExprKind::Random(low, high) => {
+                let ends = (self.eval(low)?, self.eval(high)?);
+                let random = self.world.resource::<Random>();
+                match (random.expect("added before the rule runs"), ends) {
+                    (random, (Value::Int(l), Value::Int(h))) => Value::Int(random.int(l, h)),
+                    (random, (Value::Float(l), Value::Float(h))) => {
+                        Value::Float(random.float(l, h))
+                    }
+                    _ => return Err(at(TYPE_MISMATCH)),
+                }
+            }
             ExprKind::Unary(UnaryOp::Not, value) => Value::Bool(!self.condition(value)?),
             ExprKind::Unary(UnaryOp::Sqrt, value) => match self.eval(value)? {
                 Value::Float(v) => Value::Float(v.sqrt()),

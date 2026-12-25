@@ -36,6 +36,8 @@ pub(crate) enum ExprKind {
     Has(Name),
     /// The target type is `Int` or `Float`.
     Convert(FieldType, Box<Expr>),
+    /// A random number between two others.
+    Random(Box<Expr>, Box<Expr>),
     Unary(UnaryOp, Box<Expr>),
     Binary(BinaryOp, Box<Expr>, Box<Expr>),
 }

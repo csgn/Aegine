@@ -509,6 +509,11 @@ impl<'a> Checker<'a> {
                 }
                 Some(*to)
             }
+            ExprKind::Random(low, high) => {
+                let ty = self.infer(low);
+                let ty = self.number(ty, low.pos);
+                self.right_operand(low, ty, high)
+            }
             ExprKind::Unary(UnaryOp::Not, value) => {
                 self.expect(value, Some(FieldType::Bool));
                 Some(FieldType::Bool)

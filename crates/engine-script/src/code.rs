@@ -33,6 +33,7 @@ pub(crate) enum ExprKind {
     Has(ComponentId),
     /// The target type is `Int` or `Float`.
     Convert(FieldType, Box<Expr>),
+    Random(Box<Expr>, Box<Expr>),
     Unary(UnaryOp, Box<Expr>),
     Binary(BinaryOp, Box<Expr>, Box<Expr>),
 }
@@ -150,7 +151,9 @@ impl Expr {
     fn cost(&self) -> usize {
         1 + match &self.kind {
             ExprKind::Convert(_, e) | ExprKind::Unary(_, e) => e.cost(),
-            ExprKind::Binary(_, left, right) => left.cost() + right.cost(),
+            ExprKind::Random(left, right) | ExprKind::Binary(_, left, right) => {
+                left.cost() + right.cost()
+            }
             _ => 0,
         }
     }
@@ -517,6 +520,7 @@ impl<'a> Lowering<'a> {
             }
             ast::ExprKind::Has(name) => ExprKind::Has(self.names.component(name)),
             ast::ExprKind::Convert(to, value) => ExprKind::Convert(*to, boxed(value)),
+            ast::ExprKind::Random(low, high) => ExprKind::Random(boxed(low), boxed(high)),
             ast::ExprKind::Unary(op, value) => ExprKind::Unary(*op, boxed(value)),
             ast::ExprKind::Binary(op, left, right) => {
                 ExprKind::Binary(*op, boxed(left), boxed(right))

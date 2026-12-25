@@ -10,6 +10,7 @@ mod lexer;
 mod live;
 mod near;
 mod parser;
+mod random;
 mod run;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -20,6 +21,7 @@ use engine_core::{ComponentId, FieldDef, Schema, Value, World};
 pub use diagnostic::{Diagnostic, Pos};
 pub use file::{FileError, ScriptFile};
 pub use live::{check_script, load, LoadError, ScriptText};
+pub use random::set_random_seed;
 pub use run::{
     runtime_errors, Program, RuntimeError, RuntimeErrorKind, MAX_ENTITIES, MAX_FRAME_COMMANDS,
     MAX_FRAME_STEPS, MAX_PENDING_ENDS, MAX_PENDING_EVENTS, MAX_STEPS,
