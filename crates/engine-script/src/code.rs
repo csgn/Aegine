@@ -42,11 +42,15 @@ pub(crate) enum ExprKind {
 /// A function. Its locals are the parameters and then those of `Step::Let`.
 pub(crate) struct Function {
     pub(crate) body: Vec<Step>,
-    /// How many operations a call takes at most.
-    cost: usize,
 }
 
-pub(crate) enum Step {
+pub(crate) struct Step {
+    pub(crate) kind: StepKind,
+    /// How many steps it counts as, without the block of an `If`.
+    pub(crate) cost: usize,
+}
+
+pub(crate) enum StepKind {
     /// Adds a local.
     Let(Expr),
     /// Goes on with the block if the condition is true.
@@ -166,26 +170,16 @@ pub(crate) enum Op {
 }
 
 impl Expr {
-    /// How many operations evaluating this takes at most.
+    /// How many operations evaluating this takes at most, without those in the
+    /// functions it calls. They are counted while they run.
     fn cost(&self) -> usize {
         1 + match &self.kind {
             ExprKind::Convert(_, e) | ExprKind::Unary(_, e) => e.cost(),
-            ExprKind::Call(f, args) => f.cost + args.iter().map(Expr::cost).sum::<usize>(),
+            ExprKind::Call(_, args) => args.iter().map(Expr::cost).sum::<usize>(),
             ExprKind::Random(left, right) | ExprKind::Binary(_, left, right) => {
                 left.cost() + right.cost()
             }
             _ => 0,
-        }
-    }
-}
-
-impl Step {
-    fn cost(&self) -> usize {
-        1 + match self {
-            Step::Let(e) | Step::Return(e) => e.cost(),
-            Step::If(condition, then) => {
-                condition.cost() + then.iter().map(Step::cost).sum::<usize>()
-            }
         }
     }
 }
@@ -303,8 +297,7 @@ pub(crate) fn lower_functions(functions: &[ast::Function]) -> Functions {
             .map(|(name, _)| name.text.as_str())
             .collect();
         let body = lowering.steps(&f.body);
-        let cost = body.iter().map(Step::cost).sum();
-        let function = Rc::new(Function { body, cost });
+        let function = Rc::new(Function { body });
         lowered.insert(f.name.text.clone(), function);
     }
     lowered
@@ -359,15 +352,26 @@ impl<'a> Lowering<'a> {
         let outer = self.locals.len();
         let mut steps = Vec::new();
         for step in body {
-            steps.push(match step {
+            let (kind, cost) = match step {
                 ast::Step::Let(name, value) => {
                     let value = self.expr(value);
                     self.locals.push(&name.text);
-                    Step::Let(value)
+                    let cost = value.cost();
+                    (StepKind::Let(value), cost)
                 }
-                ast::Step::If(condition, then) => Step::If(self.expr(condition), self.steps(then)),
-                ast::Step::Return(value) => Step::Return(self.expr(value)),
-            });
+                ast::Step::If(condition, then) => {
+                    let condition = self.expr(condition);
+                    let cost = condition.cost();
+                    (StepKind::If(condition, self.steps(then)), cost)
+                }
+                ast::Step::Return(value) => {
+                    let value = self.expr(value);
+                    let cost = value.cost();
+                    (StepKind::Return(value), cost)
+                }
+            };
+            let cost = 1 + cost;
+            steps.push(Step { kind, cost });
         }
         self.locals.truncate(outer);
         steps

@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -11,7 +11,7 @@ use engine_core::{
 use crate::ast::{BinaryOp, Name, Rule, Trigger, UnaryOp};
 use crate::code::{
     lower, Action, Code, Expr, ExprKind, Field, Filter, Function, Init, Names, Near, Op, Receiver,
-    Step, Targets,
+    StepKind, Targets,
 };
 use crate::diagnostic::Pos;
 use crate::fiber::Progress;
@@ -126,6 +126,9 @@ pub(crate) type Failure = (Pos, RuntimeErrorKind);
 #[derive(Default)]
 pub(crate) struct Usage {
     pub(crate) steps: usize,
+    /// Steps in functions that are not in `steps` yet. The checker limits how many
+    /// there can be in one statement.
+    called: Cell<usize>,
     commands: usize,
     /// Where each queued command comes from.
     queued: Vec<Pos>,
@@ -307,7 +310,7 @@ impl RuleSystem {
 
     /// Fails if the rule has used up its steps for this frame.
     pub(crate) fn check_steps(&self, usage: &Usage) -> Result<(), Failure> {
-        if usage.steps >= MAX_FRAME_STEPS {
+        if usage.steps + usage.called.get() >= MAX_FRAME_STEPS {
             return Err((self.name.pos, RuntimeErrorKind::TooManyFrameSteps));
         }
         Ok(())
@@ -421,6 +424,7 @@ pub(crate) struct Body<'a> {
 impl Body<'_> {
     /// Continues at `frame.at` until a wait or the end of the body.
     pub(crate) fn run(&mut self, system: &RuleSystem) -> Result<Outcome, Failure> {
+        self.usage.steps += self.usage.called.take();
         self.locate_moving(system);
         self.usage.steps += 1;
         let mut limit = self.usage.steps + MAX_STEPS;
@@ -428,6 +432,7 @@ impl Body<'_> {
         let mut pos = Pos { line: 1, column: 1 };
         while let Some(op) = system.code.ops.get(self.frame.at) {
             pos = op.pos().unwrap_or(pos);
+            self.usage.steps += self.usage.called.take();
             if self.usage.steps >= limit {
                 return Err((pos, RuntimeErrorKind::TooManySteps));
             }
@@ -747,17 +752,20 @@ impl Body<'_> {
     fn call(&self, function: &Function, mut locals: Vec<Value>) -> Result<Value, Failure> {
         let mut steps = function.body.iter();
         loop {
-            match steps.next().expect("every block returns") {
-                Step::Let(value) => {
+            let step = steps.next().expect("every block returns");
+            let called = &self.usage.called;
+            called.set(called.get() + step.cost);
+            match &step.kind {
+                StepKind::Let(value) => {
                     let value = self.eval_with(value, &locals)?;
                     locals.push(value);
                 }
-                Step::If(condition, then) => {
+                StepKind::If(condition, then) => {
                     if self.condition_with(condition, &locals)? {
                         steps = then.iter();
                     }
                 }
-                Step::Return(value) => return self.eval_with(value, &locals),
+                StepKind::Return(value) => return self.eval_with(value, &locals),
             }
         }
     }

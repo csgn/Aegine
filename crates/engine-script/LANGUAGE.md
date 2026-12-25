@@ -98,7 +98,7 @@ rule chase for Enemy, Position {
 - A function can only contain `let`, `if`, `else` and `return`. Every way through it must end with `return`.
 - It only knows its parameters and its own `let` names. It cannot use fields, `event`, `has`, `self` or `dt`, so pass their values to it. It can use `random`.
 - It can call functions above it in the script, but not itself or those further down. Rules can call all functions of their script, but not those of other scripts.
-- One statement can lead to at most 10,000 steps in functions. Each part of a function counts, even in an `if` that does not run.
+- One statement can lead to at most 10,000 steps in functions. For this limit, each part of a function counts, even in an `if` that does not run. While a rule runs, only what runs counts as steps.
 
 ## Doing something regularly
 

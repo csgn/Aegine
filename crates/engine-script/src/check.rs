@@ -576,6 +576,9 @@ impl<'a> Checker<'a> {
         }
         let hint = match (&e.kind, found, want) {
             (ExprKind::Literal(Value::Int(v)), _, FieldType::Float) => format!("; write {v}.0"),
+            (ExprKind::Random(..), FieldType::Int, FieldType::Float) => {
+                "; use bounds like 0.0 and 1.0".into()
+            }
             (_, FieldType::Int, FieldType::Float) => "; use float(...)".into(),
             (_, FieldType::Float, FieldType::Int) => "; use int(...)".into(),
             _ => String::new(),

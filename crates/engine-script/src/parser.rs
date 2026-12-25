@@ -746,11 +746,12 @@ impl Parser {
 
     fn assignment(&mut self) -> Result<StmtKind, Diagnostic> {
         let mut on = None;
-        let mut component = self.name()?;
-        if self.is("(") {
+        let next = self.tokens.get(self.at + 1).map(|t| &t.kind);
+        if next == Some(&TokenKind::Symbol("(")) {
             let message = "a function only gives a value; use it in an expression";
-            return Err(Diagnostic::new(component.pos, message));
+            return Err(Diagnostic::new(self.pos(), message));
         }
+        let mut component = self.name()?;
         self.expect(".")?;
         let mut field = self.field_name()?;
         if self.eat(".") {

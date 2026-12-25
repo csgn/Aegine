@@ -185,6 +185,14 @@ fn mistakes_are_reported() {
             "2:48: a function only gives a value; use it in an expression",
         ),
         (
+            "rule r for N { random(1, 2) }",
+            "2:16: a function only gives a value; use it in an expression",
+        ),
+        (
+            "rule r for N { sqrt(1.0) }",
+            "2:16: a function only gives a value; use it in an expression",
+        ),
+        (
             "function f(x: Number) { return x }",
             "2:15: unknown type 'Number'; use Int, Float, Bool, Str or Entity",
         ),
@@ -272,6 +280,38 @@ fn calls_count_as_steps() {
     s.step(&mut w, 0.1);
     let e = &runtime_errors(&w)[0];
     assert_eq!(e.kind, RuntimeErrorKind::TooManySteps);
+}
+
+#[test]
+fn only_the_parts_that_run_count() {
+    let ifs: String = (1..200)
+        .map(|i| format!("if n == {i} {{ return {} }}\n", i * 10))
+        .collect();
+    let f = format!("{N}function f(n: Int) {{ {ifs} return 0 }}");
+    // All of it would be about 1,200 steps for each call.
+    let (mut w, mut s) = load(&format!(
+        "{f} fiber r for N {{ while N.a < 100 {{ N.x = float(f(1)) N.a += 1 }} }}"
+    ));
+    let e = spawn(&mut w, &["N"]);
+    s.step(&mut w, 0.1);
+    assert!(runtime_errors(&w).is_empty(), "{:?}", runtime_errors(&w));
+    let a = w.get_field(e, id(&w, "N"), "a").unwrap();
+    assert_eq!(a, Value::Int(100));
+
+    // What runs does count, also over all entities and in "wait until".
+    for rule in [
+        "rule r for N { N.a = f(0) }",
+        "fiber r for N { wait until f(0) == 1 }",
+    ] {
+        let (mut w, mut s) = load(&format!("{f} {rule}"));
+        for _ in 0..5_000 {
+            spawn(&mut w, &["N"]);
+        }
+        s.step(&mut w, 0.1);
+        s.step(&mut w, 0.1);
+        let found = runtime_errors(&w).first().map(|e| e.kind);
+        assert_eq!(found, Some(RuntimeErrorKind::TooManyFrameSteps), "{rule}");
+    }
 }
 
 #[test]

@@ -110,6 +110,10 @@ fn mistakes_are_reported() {
             "N.a = random(1.0, 2.0)",
             "expected Int, found Float; use int(...)",
         ),
+        (
+            "N.b = random(0, 1)",
+            "expected Float, found Int; use bounds like 0.0 and 1.0",
+        ),
         ("N.a = random(true, false)", "expected a number, found Bool"),
         ("N.a = random(1)", "expected ',', found ')'"),
         ("N.a = random(1, 2, 3)", "expected ')', found ','"),
