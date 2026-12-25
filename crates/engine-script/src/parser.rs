@@ -313,24 +313,16 @@ impl Parser {
             rules: Vec::new(),
         };
         while *self.peek() != TokenKind::Eof {
-            let pos = self.pos();
             if self.eat("component") {
                 script.components.push(self.declaration()?);
             } else if self.eat("event") {
                 script.events.push(self.declaration()?);
-            } else if self.eat("rule") {
-                let name = self.name()?;
-                script.rules.push(self.rule(name, Trigger::Frame)?);
-            } else if self.eat("fiber") {
-                let name = self.name()?;
-                script.rules.push(self.rule(name, Trigger::Fiber)?);
-            } else if self.eat("on") {
-                let event = self.name()?;
-                let text = format!("on {}", event.text);
-                let rule = self.rule(Name { text, pos }, Trigger::Event(event))?;
+            } else if self.eat("behavior") {
+                self.behavior(&mut script)?;
+            } else if let Some(rule) = self.rule(None)? {
                 script.rules.push(rule);
             } else {
-                return Err(self.unexpected("'component', 'event', 'rule', 'on' or 'fiber'"));
+                return Err(self.unexpected("a declaration"));
             }
         }
         Ok(script)
@@ -361,22 +353,58 @@ impl Parser {
         Ok(fields)
     }
 
-    fn rule(&mut self, name: Name, trigger: Trigger) -> Result<Rule, Diagnostic> {
-        self.expect("for")?;
-        let with = self.names()?;
+    /// A behavior is a component plus rules for the entities that have it.
+    fn behavior(&mut self, script: &mut Script) -> Result<(), Diagnostic> {
+        let component = self.declaration()?;
+        let mut with = vec![component.name.clone()];
+        if self.eat("for") {
+            with.extend(self.names()?);
+        }
+        script.components.push(component);
+        self.expect("{")?;
+        while let Some(rule) = self.rule(Some(&with))? {
+            script.rules.push(rule);
+        }
+        self.expect("}")
+    }
+
+    /// A `rule`, `on` or `fiber`, if one starts here. Inside a behavior,
+    /// `behavior` is what its rules require: first the behavior itself.
+    fn rule(&mut self, behavior: Option<&[Name]>) -> Result<Option<Rule>, Diagnostic> {
+        let pos = self.pos();
+        let (mut name, trigger) = if self.eat("rule") {
+            (self.name()?, Trigger::Frame)
+        } else if self.eat("fiber") {
+            (self.name()?, Trigger::Fiber)
+        } else if self.eat("on") {
+            let event = self.name()?;
+            let text = format!("on {}", event.text);
+            (Name { text, pos }, Trigger::Event(event))
+        } else {
+            return Ok(None);
+        };
+        let mut with = Vec::new();
+        if let Some(required) = behavior {
+            name.text = format!("{}.{}", required[0].text, name.text);
+            with.extend_from_slice(required);
+        }
+        if behavior.is_none() || self.is("for") {
+            self.expect("for")?;
+            with.extend(self.names()?);
+        }
         let without = if self.eat("without") {
             self.names()?
         } else {
             Vec::new()
         };
         let body = self.block()?;
-        Ok(Rule {
+        Ok(Some(Rule {
             name,
             trigger,
             with,
             without,
             body,
-        })
+        }))
     }
 
     fn names(&mut self) -> Result<Vec<Name>, Diagnostic> {
@@ -649,6 +677,10 @@ mod tests {
                 "rule r for A { spawn { } }",
                 "1:24: expected a name, found '}'",
             ),
+            (
+                "behavior B { } { despawn }",
+                "1:18: expected '}', found 'despawn'",
+            ),
             ("rule r for A {", "1:15: expected '}', found end of file"),
         ] {
             assert_eq!(parse(src).unwrap_err().to_string(), want, "{src}");
@@ -669,5 +701,36 @@ mod tests {
         for src in [nested, chain] {
             assert_eq!(parse(&src).unwrap_err().message, "nesting is too deep");
         }
+    }
+
+    #[test]
+    fn behaviors_expand_to_a_component_and_rules() {
+        let s = parse(
+            "behavior B { n = 1 } for X { rule a for Y without Z { } on hit { } fiber c { } }
+         behavior Empty { } { }",
+        )
+        .unwrap();
+        let names: Vec<_> = s.components.iter().map(|c| c.name.text.as_str()).collect();
+        assert_eq!(names, ["B", "Empty"]);
+        let texts = |names: &[Name]| {
+            names
+                .iter()
+                .map(|n| n.text.clone())
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let rules: Vec<_> = s
+            .rules
+            .iter()
+            .map(|r| (r.name.text.as_str(), texts(&r.with), texts(&r.without)))
+            .collect();
+        assert_eq!(
+            rules,
+            [
+                ("B.a", "B,X,Y".into(), "Z".into()),
+                ("B.on hit", "B,X".into(), "".into()),
+                ("B.c", "B,X".into(), "".into()),
+            ]
+        );
     }
 }
