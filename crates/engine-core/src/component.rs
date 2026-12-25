@@ -1,5 +1,5 @@
 use std::any::TypeId;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::storage::{Column, DynColumn, TypedColumn};
 use crate::value::{EcsError, Reflect, Schema};
@@ -46,6 +46,10 @@ impl Registry {
     ) -> Result<ComponentId, EcsError> {
         if self.by_name.contains_key(&schema.name) {
             return Err(EcsError::DuplicateComponent);
+        }
+        let mut names = BTreeSet::new();
+        if !schema.fields.iter().all(|f| names.insert(&f.name)) {
+            return Err(EcsError::DuplicateField);
         }
         let id = ComponentId(self.components.len() as u32);
         self.by_name.insert(schema.name.clone(), id);

@@ -55,6 +55,7 @@ pub enum EcsError {
     UnknownField,
     TypeMismatch,
     DuplicateComponent,
+    DuplicateField,
 }
 
 impl fmt::Display for EcsError {
@@ -65,6 +66,7 @@ impl fmt::Display for EcsError {
             EcsError::UnknownField => "component has no such field",
             EcsError::TypeMismatch => "value has the wrong type for the field",
             EcsError::DuplicateComponent => "component name is already registered",
+            EcsError::DuplicateField => "schema has two fields with the same name",
         })
     }
 }

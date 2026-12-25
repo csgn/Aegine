@@ -69,3 +69,13 @@ fn columns_swap_remove_and_move_rows() {
         assert_eq!(a.get(0, "x"), Some(Value::Float(2.0)));
     }
 }
+
+#[test]
+fn duplicate_field_is_rejected_and_registers_nothing() {
+    let mut r = Registry::default();
+    let mut s = health_schema();
+    s.fields.push(s.fields[0].clone());
+    assert_eq!(r.register_dynamic(s), Err(EcsError::DuplicateField));
+    assert_eq!(r.id("Health"), None);
+    r.register_dynamic(health_schema()).unwrap();
+}
