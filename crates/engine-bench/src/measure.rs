@@ -132,12 +132,24 @@ mod tests {
         assert!(m.peak >= 10_000 * m.times.len());
     }
 
+    fn scenario(name: &str) -> Measurement {
+        let mut all = crate::scenarios::SCENARIOS.iter();
+        measure(all.find(|s| s.name == name).unwrap())
+    }
+
     #[test]
     fn locals_do_not_allocate_one_by_one() {
-        let each = crate::scenarios::SCENARIOS.iter();
-        let mut each = each.filter(|s| s.name == "script/each");
-        let m = measure(each.next().unwrap());
+        let m = scenario("script/each");
         // It visits 40,000 pairs of entities.
         assert!(m.allocations < 1_000, "{}", m.allocations);
+    }
+
+    #[test]
+    fn waiting_fibers_cost_nothing() {
+        let (waiting, waking) = (scenario("script/waiting"), scenario("script/waking"));
+        assert_eq!(waiting.allocations, 0);
+        let median = |m: &Measurement| m.times[m.times.len() / 2];
+        let (waiting, waking) = (median(&waiting), median(&waking));
+        assert!(waiting * 20 < waking, "{waiting:?} {waking:?}");
     }
 }

@@ -200,13 +200,10 @@ impl RuleSystem {
                 }
                 return Ok(());
             }
-            Start::Fiber => {
-                let matching = world.query(with, without);
-                return progress.step(self, &matching, world, commands, dt, usage);
-            }
+            Start::Fiber => return progress.step(self, world, commands, dt, usage),
             Start::OnEnd => {
                 let watch = &mut progress.watch;
-                let watch = *watch.get_or_insert_with(|| world.watch(with, without, true));
+                let watch = *watch.get_or_insert_with(|| self.watch(world, true));
                 return self.run_ends(world, commands, dt, watch, usage);
             }
         };
@@ -227,6 +224,11 @@ impl RuleSystem {
             }
         }
         Ok(())
+    }
+
+    /// Watches the entities that match the rule's filter.
+    pub(crate) fn watch(&self, world: &mut World, keep_values: bool) -> WatchId {
+        world.watch(&self.filter.with, &self.filter.without, keep_values)
     }
 
     /// Runs the body for every entity that left since the last frame. Those that
