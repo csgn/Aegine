@@ -31,6 +31,8 @@ Notable changes to Aegine, newest first. The format follows [Keep a Changelog](h
 - `none`, `self`, `with`, `each` and `emit ... to` for working with other entities.
 - `on end`, which runs when an entity stops matching, with its last values.
 - Scripts can be edited while the game runs: `ScriptFile` watches a file, and `load` takes source text from anywhere.
+- `check_script`, which finds the errors in a script without loading it.
+- A [guide to the language](crates/engine-script/LANGUAGE.md), also available as `LANGUAGE`. Tests compile its examples.
 - `event_schemas`, `script_names`, `script_name` and `waiting_scripts`, which tell what is loaded into a world.
 - Limits on steps, queued changes, events and entities, reported through `runtime_errors`.
 

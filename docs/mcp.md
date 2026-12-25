@@ -30,13 +30,15 @@ To only let the client look at the world, put `--read-only` before the scripts.
 | `query` | Find entities by their components, in pages |
 | `get` | Read certain entities |
 | `errors` | List runtime errors and script files that did not load |
+| `script_guide` | Read how the [script language](../crates/engine-script/LANGUAGE.md) works |
+| `check_script` | Find errors in a script without loading it |
 | `spawn`, `despawn` | Create or remove an entity |
 | `set`, `remove` | Change values, add or remove components |
 | `emit` | Send an event, which rules receive in the next frame |
 | `step` | Run up to 10,000 frames |
 | `load_script` | Load a script or replace a loaded one |
 
-With `--read-only`, only the first four exist.
+With `--read-only`, only the first six exist.
 
 You can ask, for example: "Spawn an enemy with 50 health, hit it twice and tell me how much health it has left." The assistant then makes calls like these:
 
