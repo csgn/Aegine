@@ -37,6 +37,8 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario { name: "script/events", what: "5,000 events, each sent to one entity", setup: events },
     Scenario { name: "script/with", what: "10,000 entities that each read another one", setup: with },
     Scenario { name: "script/each", what: "200 × 200 entities compared", setup: each },
+    Scenario { name: "script/nearest", what: "`nearest` in 2D for each of 2,000 entities", setup: nearest },
+    Scenario { name: "script/within", what: "`each ... within` in 2D for each of 2,000 entities, with 10 matches", setup: within },
     Scenario { name: "script/spawn", what: "spawn and despawn 1,000 entities", setup: script_spawn },
     Scenario { name: "script/end", what: "`on end` for 1,000 entities that despawn", setup: end },
     Scenario { name: "script/compile", what: "compile a script with 200 rules", setup: compiling },
@@ -253,6 +255,34 @@ fn each() -> Work {
         200,
         &["P"],
     )
+}
+
+/// 2,000 entities in random places, each of which searches with `rule`. A circle
+/// of radius 1 holds 10 of them on average.
+fn searching(rule: &str) -> Work {
+    let (mut w, s) = load(&format!(
+        "component P {{ x = 0.0, y = 0.0, n = 0 }} rule r for P {{ {rule} }}"
+    ));
+    let p = id(&w, "P");
+    let mut random = 1_u64;
+    for e in spawn(&mut w, 2_000, &[p]) {
+        for field in ["x", "y"] {
+            random = random
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let x = (random >> 32) as f64 / f64::from(u32::MAX) * 25.0;
+            w.set_field(e, p, field, Value::Float(x)).unwrap();
+        }
+    }
+    Work::Frames(w.into(), s)
+}
+
+fn nearest() -> Work {
+    searching("nearest e for P by P.x, P.y { P.n += 1 }")
+}
+
+fn within() -> Work {
+    searching("each e for P by P.x, P.y within 1.0 { P.n += 1 }")
 }
 
 fn script_spawn() -> Work {

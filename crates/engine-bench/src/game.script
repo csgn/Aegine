@@ -11,15 +11,12 @@ rule move for Position, Velocity without Dead {
     if Position.x > 100.0 or Position.x < -100.0 { Velocity.x = -Velocity.x }
 }
 
-behavior Turret { target = none, best = 0.0 } for Position {
+behavior Turret { target = none } for Position {
     rule aim {
-        Turret.target = none
-        each e for Position, Enemy without Dead {
-            let d = e.Position.x - Position.x
-            if Turret.target == none or d * d < Turret.best {
-                Turret.target = e
-                Turret.best = d * d
-            }
+        nearest e for Position, Enemy without Dead by Position.x {
+            Turret.target = e
+        } else {
+            Turret.target = none
         }
     }
     fiber shoot {
@@ -33,12 +30,9 @@ behavior Turret { target = none, best = 0.0 } for Position {
 }
 
 rule collide for Bullet, Position {
-    each e for Position, Enemy, Health without Dead {
-        let d = e.Position.x - Position.x
-        if d * d < 0.01 {
-            emit hit { amount = Bullet.damage, by = Bullet.owner } to e
-            despawn
-        }
+    each e for Position, Enemy, Health without Dead by Position.x within 0.1 {
+        emit hit { amount = Bullet.damage, by = Bullet.owner } to e
+        despawn
     }
 }
 
