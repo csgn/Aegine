@@ -73,6 +73,22 @@ fn main() {
 }
 ```
 
+## Edit scripts while the game runs
+
+Load a script with `ScriptFile` instead of `compile`, and every saved edit takes effect without a restart:
+
+```rust
+let mut script = ScriptFile::new("game.script");
+loop {
+    if let Err(e) = script.poll(&mut world, &mut schedule) {
+        eprintln!("{e}"); // The previous version keeps running.
+    }
+    schedule.step(&mut world, dt);
+}
+```
+
+To try it, run `cargo run -p engine-script --example live` and edit [`live.script`](crates/engine-script/examples/live.script) meanwhile. The [architecture overview](docs/architecture.md#reloading-scripts) explains what an edit keeps and what it resets.
+
 ## Crates
 
 | Crate | Purpose |

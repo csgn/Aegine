@@ -12,7 +12,8 @@ Measurements come from [docs/benchmarks.md](docs/benchmarks.md) and from Callgri
 ## Features
 
 - [ ] **MCP bridge,** so that external tools can inspect and control a running world. Next planned phase.
-- [ ] **Reload scripts while the game runs,** and save and restore the progress of fibers.
+- [ ] **Save and restore the progress of fibers,** so that a saved game continues where it was.
+- [ ] **Remove a loaded script.** For now, load an empty one under the same name.
 - [ ] **Refer to an entity that was just spawned.** For now, only the new entity can refer to its spawner.
 
 ## Known problems

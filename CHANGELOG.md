@@ -15,6 +15,7 @@ Notable changes to Aegine, newest first. The format follows [Keep a Changelog](h
 - Entity references as field values (`Value::Entity`, `Option<Entity>` in Rust).
 - `Commands::apply_with`, which reports failed commands instead of panicking.
 - `World::get_field_at` and `World::set_field_at`, which access a field by index instead of by name.
+- `World::redefine`, which changes the fields of a component at run time, and `Schedule::set_group`, which replaces a group of systems.
 - `Schedule::step_with`, which reports when each system is done, for example to time it.
 
 **Scripting language**
@@ -25,6 +26,7 @@ Notable changes to Aegine, newest first. The format follows [Keep a Changelog](h
 - `spawn`, and `add` with field values.
 - `behavior`, which groups a component with its rules.
 - `none`, `self`, `with`, `each` and `emit ... to` for working with other entities.
+- Scripts can be edited while the game runs: `ScriptFile` watches a file, and `load` takes source text from anywhere.
 - Limits on steps, queued changes, events and entities, reported through `runtime_errors`.
 
 **Tools and documentation**

@@ -187,7 +187,7 @@ flowchart TD
 
 `compile` checks names and types before it changes anything, so a script with errors leaves the world untouched. The parser stops at the first syntax error; the checker reports every error it finds.
 
-On `install`, each rule body becomes a flat list of steps. Because a body is a list with a current position, a fiber can stop at a `wait` and continue there in a later frame.
+`compile` also turns each rule body into a flat list of steps, in which every name is already resolved to an index. `install` adds the rules to the schedule. Because a body is a list with a current position, a fiber can stop at a `wait` and continue there in a later frame.
 
 ### Life of a fiber
 
@@ -205,11 +205,39 @@ stateDiagram-v2
 
 There is no start or stop command. An entity that leaves the filter and enters it again starts the fiber from the beginning.
 
+### Reloading scripts
+
+A script loaded with `load`, or through `ScriptFile`, can be replaced between two frames while the game runs. `ScriptFile` checks a file for changes; `load` takes the source from anywhere, such as an editor or the network. A script from `compile` stays as it is.
+
+```mermaid
+flowchart LR
+    Edit["Script is saved"] --> Check{"Do all loaded scripts<br/>still fit together?"}
+    Check -->|no| Old["Report errors,<br/>keep the old version"]
+    Check -->|yes| Swap["Update components,<br/>replace the rules"]
+    Swap --> Next["New version runs<br/>from the next frame"]
+```
+
+| What | After an edit |
+|---|---|
+| Entities and their components | Stay |
+| A field with the same name and type | Keeps its value. If it still had the default, it gets the new default |
+| A new field, or one with another type | Gets the default |
+| A removed field | Is lost |
+| A component that is no longer declared | Stays on its entities, unused, until a script declares it again |
+| A fiber that was not edited | Goes on where it was, unless a field of a component it uses changed its type |
+| An edited fiber | Starts again |
+| Events that wait for the next frame | Are delivered, with fields matched by name |
+| Runtime errors of the script | Are cleared |
+
+Entities that already exist do not gain or lose components, so a new behavior affects only entities that have its component. A renamed component or field counts as a new one.
+
+Scripts run in the order in which they were first loaded, and each can use what earlier ones declare. An edit that spans several files can fail until the last file is saved, and then takes effect as a whole.
+
 ## Errors and limits
 
 | Kind | Where it shows up |
 |---|---|
-| Mistakes in a script | `compile` returns a list of `Diagnostic` |
+| Mistakes in a script | `compile` returns a list of `Diagnostic`, and `load` a list of `LoadError`, which adds the name of the script |
 | Errors while a rule runs, such as division by zero | `runtime_errors(&world)`. Repeats are counted, not listed again |
 | Wrong use of the Rust API | An `EcsError` result. `Commands::apply` panics instead, except when the target entity is dead or lacks the component |
 
@@ -289,6 +317,7 @@ Run a schedule only with the world its scripts were compiled for.
 | `engine-core/src/inspect.rs` | `World::dump` |
 | `engine-script/src/lexer.rs`, `parser.rs`, `check.rs` | Script front end |
 | `engine-script/src/code.rs`, `run.rs`, `fiber.rs` | Script execution |
+| `engine-script/src/live.rs`, `file.rs` | Reloading scripts |
 
 All paths are under `crates/`. Tests in each crate's `tests/` folder double as usage examples; `engine-script/tests/game.rs` runs complete scenarios.
 
@@ -304,5 +333,5 @@ cargo build -p engine-script --target wasm32-unknown-unknown
 
 - There is no spatial index. A rule that uses `each` to compare every entity with every other one does work that grows with the square of their number; a typical rule exceeds `MAX_FRAME_STEPS` somewhere between 300 × 300 and 400 × 400 entities, and the entities with the highest ids are then skipped.
 - A script cannot refer to an entity it has just spawned. The new entity can refer back with `spawn { Bullet { owner = self } }`.
-- Scripts cannot be reloaded while running, and fiber progress cannot be saved.
+- Fiber progress cannot be saved.
 - An MCP bridge for external tools is planned as the next phase.
