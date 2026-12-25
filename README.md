@@ -73,6 +73,8 @@ fn main() {
 }
 ```
 
+For large worlds, `world.write_json(&mut out)` writes the same JSON much faster and with little memory.
+
 ## Edit scripts while the game runs
 
 Load a script with `ScriptFile` instead of `compile`, and every saved edit takes effect without a restart:
