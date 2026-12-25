@@ -124,3 +124,38 @@ fn closure_systems_keep_their_state() {
     s.step(&mut w, 0.1);
     assert_eq!(w.resource::<i32>(), Some(&2));
 }
+
+#[test]
+fn spawn_and_add_with_set_fields() {
+    let mut w = World::new();
+    let pos = w.registry.register::<Position>().unwrap();
+    let vel = w.registry.register::<Velocity>().unwrap();
+    let e = w.spawn();
+    let x = |v| vec![("x".to_string(), Value::Float(v))];
+    let mut c = Commands::default();
+    c.add_with(e, pos, x(1.0));
+    c.spawn(vec![(pos, x(2.0)), (vel, vec![])]);
+    assert_eq!((c.pending_spawns(), w.entity_count()), (1, 1));
+    c.apply(&mut w);
+    assert_eq!((c.pending_spawns(), w.entity_count()), (0, 2));
+    assert_eq!(w.get_field(e, pos, "x"), Ok(Value::Float(1.0)));
+    let new = w.query(&[pos, vel], &[]);
+    assert_eq!(new.len(), 1);
+    assert_eq!(w.get_field(new[0], pos, "x"), Ok(Value::Float(2.0)));
+}
+
+#[test]
+fn add_with_overwrites_only_given_fields_and_ignores_the_dead() {
+    let mut w = World::new();
+    let pos = w.registry.register::<Position>().unwrap();
+    let (a, b) = (w.spawn(), w.spawn());
+    w.add(a, pos).unwrap();
+    w.set_field(a, pos, "x", Value::Float(5.0)).unwrap();
+    let mut c = Commands::default();
+    c.add_with(a, pos, vec![]);
+    c.despawn(b);
+    c.add_with(b, pos, vec![("x".into(), Value::Float(1.0))]);
+    c.apply(&mut w);
+    assert_eq!(w.get_field(a, pos, "x"), Ok(Value::Float(5.0)));
+    assert_eq!(w.entity_count(), 1);
+}

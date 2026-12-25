@@ -17,6 +17,7 @@ struct Slot {
 pub struct Entities {
     slots: Vec<Slot>,
     free: Vec<u32>,
+    alive: usize,
 }
 
 impl Entities {
@@ -28,6 +29,7 @@ impl Entities {
         });
         let slot = &mut self.slots[index as usize];
         slot.alive = true;
+        self.alive += 1;
         Entity {
             index,
             generation: slot.generation,
@@ -41,12 +43,18 @@ impl Entities {
         }
         let slot = &mut self.slots[e.index as usize];
         slot.alive = false;
+        self.alive -= 1;
         // A slot whose generations run out is retired, so no handle ever repeats.
         if let Some(next) = slot.generation.checked_add(1) {
             slot.generation = next;
             self.free.push(e.index);
         }
         true
+    }
+
+    /// How many entities are alive.
+    pub fn count(&self) -> usize {
+        self.alive
     }
 
     pub fn is_alive(&self, e: Entity) -> bool {

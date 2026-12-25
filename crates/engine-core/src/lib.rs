@@ -14,7 +14,7 @@ mod storage;
 mod value;
 mod world;
 
-pub use command::Commands;
+pub use command::{Commands, ComponentInit};
 pub use component::{ComponentId, Registry};
 pub use engine_derive::Reflect;
 pub use entity::{Entities, Entity};

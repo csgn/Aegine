@@ -76,6 +76,11 @@ impl World {
         Ok(())
     }
 
+    /// How many entities are alive.
+    pub fn entity_count(&self) -> usize {
+        self.entities.count()
+    }
+
     pub fn is_alive(&self, e: Entity) -> bool {
         self.entities.is_alive(e)
     }
