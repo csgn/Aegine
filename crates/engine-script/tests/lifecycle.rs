@@ -235,6 +235,40 @@ fn too_many_steps_delay_ends_but_lose_none() {
 }
 
 #[test]
+fn steps_only_count_if_an_end_is_left() {
+    // The first entity does not use up the steps, but both together do.
+    let src = "component A {} component N {}
+               on end for A { each a for N { each b for N { let x = 1 + 1 + 1 + 1 + 1 + 1 } } }";
+    let (mut w, mut s) = load(src);
+    for _ in 0..350 {
+        spawn(&mut w, &["N"]);
+    }
+    let ended = [(); 2].map(|_| spawn(&mut w, &["A"]));
+    steps(&mut w, &mut s, 1);
+    for e in ended {
+        w.despawn(e).unwrap();
+    }
+    steps(&mut w, &mut s, 1);
+    assert!(runtime_errors(&w).is_empty(), "{:?}", runtime_errors(&w));
+}
+
+#[test]
+fn too_many_events_delay_ends() {
+    let src = format!("{COUNT} component A {{}} on end for A {{ broadcast ended }}");
+    let (mut w, mut s) = load(&src);
+    let count = spawn(&mut w, &["Count"]);
+    let entities: Vec<_> = (0..12_000).map(|_| spawn(&mut w, &["A"])).collect();
+    steps(&mut w, &mut s, 1);
+    for e in entities {
+        w.despawn(e).unwrap();
+    }
+    steps(&mut w, &mut s, 4);
+    assert_eq!(only_error(&w).1, RuntimeErrorKind::TooManyEvents);
+    // Only the body that reached the limit is lost.
+    assert_eq!(get(&w, count, "Count.n"), Value::Int(11_999));
+}
+
+#[test]
 fn too_many_commands_delay_ends() {
     let text = "x".repeat(64 * 5_000);
     // Only the body that reaches the limit in each frame is lost.

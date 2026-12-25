@@ -243,10 +243,10 @@ impl RuleSystem {
     ) -> Result<(), Failure> {
         // Only those that were here in an earlier frame can leave.
         world.take_entered(watch);
-        loop {
+        while world.any_left(watch) {
             self.check_steps(usage)?;
             let Some(mut left) = world.pop_left(watch) else {
-                return Ok(());
+                break;
             };
             let entity = left.entity;
             let mut body = Body {
@@ -263,13 +263,16 @@ impl RuleSystem {
                 usage,
             };
             if let Err(failure) = body.run(self) {
-                let full = failure.1 == RuntimeErrorKind::TooManyCommands;
+                use RuntimeErrorKind::{TooManyCommands, TooManyEvents};
+                // The others would fail as well in this frame.
+                let full = matches!(failure.1, TooManyCommands | TooManyEvents);
                 self.report(world, failure, Some(entity));
                 if full {
-                    return Ok(());
+                    break;
                 }
             }
         }
+        Ok(())
     }
 
     /// Fails if the rule has used up its steps for this frame.

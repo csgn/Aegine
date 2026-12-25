@@ -80,8 +80,11 @@ impl Timer {
         // `max` also turns NaN into zero.
         let seconds = seconds.max(0.0);
         let due = clock.now + seconds;
-        // The errors grow with the length of the wait.
-        let tolerance = (seconds * 1e-9).clamp(1e-9, 1e-3);
+        // The errors grow with the length of the wait, and with the clock.
+        let mut tolerance = (seconds * 1e-9).clamp(1e-9, 1e-3);
+        if due.is_finite() {
+            tolerance = tolerance.max(due * 4.0 * f64::EPSILON);
+        }
         let wake = due - tolerance;
         Timer { wake, due }
     }
@@ -262,6 +265,26 @@ mod tests {
             timer = Timer::new(&clock, 0.5 + timer.overshoot(&clock));
         }
         assert_eq!(frames, 30_000);
+    }
+
+    #[test]
+    fn waits_stay_exact_for_years() {
+        for start in [1e7, 2e7, 1e9] {
+            for (wait, dt, frames) in [(0.3, 0.1, 3), (0.1, 0.1, 1), (0.1, 1.0 / 60.0, 6)] {
+                let mut clock = Clock::default();
+                clock.advance(start);
+                for _ in 0..1_000 {
+                    let timer = Timer::new(&clock, wait);
+                    let mut waited = 0;
+                    while !timer.is_over(&clock) {
+                        clock.advance(dt);
+                        waited += 1;
+                    }
+                    assert_eq!(waited, frames, "{start} {wait} {dt}");
+                }
+            }
+        }
+        assert!(!Timer::new(&Clock::default(), f64::INFINITY).is_over(&Clock::default()));
     }
 
     #[test]

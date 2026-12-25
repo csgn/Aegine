@@ -236,6 +236,69 @@ fn a_change_across_scripts_ignores_a_broken_one() {
     assert_eq!(g.load("b", &b("count")), [""; 0]);
 }
 
+/// `e` uses a field that a waiting edit to `c` removes.
+fn with_a_waiting_edit(others: &[(&str, &str)]) -> Game {
+    let mut g = Game::new(&[
+        ("c", "component C { n = 0 }"),
+        ("e", "rule e for C { C.n += 1 }"),
+    ]);
+    for (name, src) in others {
+        assert_eq!(g.load(name, src), [""; 0]);
+    }
+    let want = "e:1:18: component 'C' has no field 'n'";
+    assert_eq!(g.load("c", "component C { count = 0 }"), [want]);
+    g
+}
+
+#[test]
+fn an_edit_that_waits_does_not_block_a_new_script() {
+    let mut g = with_a_waiting_edit(&[("x", "")]);
+    assert_eq!(g.load("d", "rule d for X {}").len(), 2);
+    assert_eq!(g.load("x", "component X {}"), [""; 0]);
+    assert_eq!(g.names(), ["e", "d"]);
+}
+
+#[test]
+fn an_edit_that_waits_does_not_block_a_change_across_scripts() {
+    let b = |field| format!("rule b for A {{ A.{field} += 1 }}");
+    let mut g = with_a_waiting_edit(&[("a", "component A { n = 0 }"), ("b", &b("n"))]);
+    assert_eq!(g.load("a", "component A { count = 0 }").len(), 2);
+    assert_eq!(g.load("b", &b("count")), [""; 0]);
+    let e = spawn(&mut g.w, &["A", "C"]);
+    g.steps(1);
+    assert_eq!(g.get(e, "A.count"), Value::Int(1));
+    assert_eq!(g.get(e, "C.n"), Value::Int(1));
+    // The first edit still waits.
+    assert_eq!(g.load("e", "rule e for C { C.count += 1 }"), [""; 0]);
+    g.steps(1);
+    assert_eq!(g.get(e, "C.count"), Value::Int(1));
+}
+
+#[test]
+fn a_broken_edit_does_not_block_what_only_fails_because_of_it() {
+    let mut g = Game::new(&[("a", ""), ("b", "component X {}"), ("c", "rule c for X {}")]);
+    // The error is in the rule, but the component is also in the way of `b`.
+    assert!(!g.load("a", "component X {} rule a for Y {}").is_empty());
+    assert!(!g.load("b", "").is_empty());
+    assert_eq!(g.load("c", "component X {} rule c2 for X {}"), [""; 0]);
+    assert_eq!(g.names(), ["c2"]);
+}
+
+#[test]
+fn several_edits_that_wait_leave_out_only_the_causes() {
+    let mut g = Game::new(&[
+        ("c1", "component C1 { n = 0 }"),
+        ("c2", "component C2 { n = 0 }"),
+        ("x", ""),
+        ("e", "rule e for C1, C2 { C1.n += C2.n }"),
+    ]);
+    assert_eq!(g.load("c1", "component C1 { m = 0 }").len(), 1);
+    assert_eq!(g.load("c2", "component C2 { m = 0 }").len(), 2);
+    assert_eq!(g.load("d", "rule d for X {}").len(), 3);
+    assert_eq!(g.load("x", "component X {}"), [""; 0]);
+    assert_eq!(g.names(), ["e", "d"]);
+}
+
 #[test]
 fn failed_fibers_start_again() {
     let src = |n| {

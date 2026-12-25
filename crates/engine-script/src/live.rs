@@ -165,45 +165,110 @@ impl Compiled {
         loaded: usize,
         world: &World,
     ) -> Result<(Sources, Vec<Script>), Vec<LoadError>> {
-        // Edits that wait may fit now. Leave out only those with errors.
         let scripts = &self.live.scripts;
-        let mut sources: Sources = scripts.iter().map(|s| Some(s.latest.clone())).collect();
+        // Edits that have no errors themselves, but cause some in other scripts.
+        let mut causes = BTreeSet::new();
+        let mut reported = None;
+        let (mut sources, mut checked) = loop {
+            let (sources, errors) = match self.fit_without(&causes, loaded, world) {
+                Ok(found) => break found,
+                Err(failed) => failed,
+            };
+            let cause = self.cause(self.failing(&errors), &sources, loaded, world);
+            let errors = reported.get_or_insert(errors);
+            match cause {
+                Some(cause) => causes.insert(cause),
+                None => return Err(std::mem::take(errors)),
+            };
+        };
+        // Some may have been left out needlessly, or fit again without another.
+        let waiting = (0..scripts.len()).filter(|_| !causes.is_empty());
+        for i in waiting {
+            if sources[i].as_ref() == Some(&scripts[i].latest) {
+                continue;
+            }
+            let mut more = sources.clone();
+            more[i] = Some(scripts[i].latest.clone());
+            if let Ok(scripts) = self.check(&more, world) {
+                (sources, checked) = (more, scripts);
+            }
+        }
+        Ok((sources, checked))
+    }
+
+    /// The first script with an error.
+    fn failing(&self, errors: &[LoadError]) -> usize {
+        let mut scripts = self.live.scripts.iter();
+        let failing = scripts.position(|s| errors.iter().any(|e| e.script == s.name));
+        failing.expect("errors name a script")
+    }
+
+    /// Checks the latest sources, but the running ones for scripts in `causes` and
+    /// those with errors. Fails if that is not enough.
+    fn fit_without(
+        &self,
+        causes: &BTreeSet<usize>,
+        loaded: usize,
+        world: &World,
+    ) -> Result<(Sources, Vec<Script>), (Sources, Vec<LoadError>)> {
+        let scripts = &self.live.scripts;
+        let source = |(i, s): (usize, &LiveScript)| {
+            if causes.contains(&i) {
+                s.running.clone()
+            } else {
+                Some(s.latest.clone())
+            }
+        };
+        let mut sources: Sources = scripts.iter().enumerate().map(source).collect();
         let mut left_out = BTreeMap::new();
-        let errors = loop {
+        loop {
             let errors = match self.check(&sources, world) {
                 Ok(checked) => return Ok((sources, checked)),
                 Err(errors) => errors,
             };
-            let mut changed = false;
-            for (i, script) in scripts.iter().enumerate() {
-                let own = errors.iter().filter(|e| e.script == script.name);
-                let own: Vec<LoadError> = own.cloned().collect();
-                if i != loaded && !own.is_empty() && sources[i] != script.running {
-                    sources[i] = script.running.clone();
-                    left_out.insert(&script.name, own);
-                    changed = true;
+            // Only the first one, as it can cause the errors in others.
+            let failing = self.failing(&errors);
+            let script = &scripts[failing];
+            if failing != loaded && sources[failing] != script.running {
+                sources[failing] = script.running.clone();
+                let own = errors.into_iter().filter(|e| e.script == script.name);
+                left_out.insert(&script.name, own.collect());
+                continue;
+            }
+            // An error in a version that only still runs would point to text that
+            // its author no longer sees.
+            let mut reported = Vec::new();
+            for e in &errors {
+                match left_out.get_mut(&e.script) {
+                    Some(latest) => reported.append(latest),
+                    None => reported.push(e.clone()),
                 }
             }
-            if !changed {
-                break errors;
-            }
+            return Err((sources, reported));
+        }
+    }
+
+    /// Finds a waiting edit that causes the errors in the script `failing`. If no
+    /// single one does, it is the last one that could.
+    fn cause(
+        &self,
+        failing: usize,
+        sources: &Sources,
+        loaded: usize,
+        world: &World,
+    ) -> Option<usize> {
+        let scripts = &self.live.scripts;
+        // Scripts only depend on those before them.
+        let waits = |&i: &usize| i != loaded && sources[i] != scripts[i].running;
+        let edits: Vec<usize> = (0..failing).filter(waits).collect();
+        let is_cause = |&i: &usize| {
+            let mut without = sources.clone();
+            without[i] = scripts[i].running.clone();
+            let errors = self.check(&without, world).err().unwrap_or_default();
+            errors.iter().all(|e| e.script != scripts[failing].name)
         };
-        // An edit that waits may have been the cause.
-        let mut sources: Sources = scripts.iter().map(|s| s.running.clone()).collect();
-        sources[loaded] = Some(scripts[loaded].latest.clone());
-        if let Ok(checked) = self.check(&sources, world) {
-            return Ok((sources, checked));
-        }
-        // An error in a version that only still runs would point to text that its
-        // author no longer sees.
-        let mut reported = Vec::new();
-        for e in errors {
-            match left_out.get_mut(&e.script) {
-                Some(latest) => reported.append(latest),
-                None => reported.push(e),
-            }
-        }
-        Err(reported)
+        let single = edits.iter().copied().find(is_cause);
+        single.or(edits.last().copied())
     }
 
     fn check(&self, sources: &Sources, world: &World) -> Result<Vec<Script>, Vec<LoadError>> {

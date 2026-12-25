@@ -136,6 +136,10 @@ impl Watches {
         entered.into_iter().flatten().collect()
     }
 
+    pub(crate) fn any_left(&self, id: WatchId) -> bool {
+        self.watches.get(&id).is_some_and(|w| !w.left.is_empty())
+    }
+
     pub(crate) fn pop_left(&mut self, id: WatchId) -> Option<Left> {
         let (entity, components) = self.watches.get_mut(&id)?.left.pop_first()?;
         Some(Left { entity, components })

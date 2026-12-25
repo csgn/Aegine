@@ -253,6 +253,11 @@ impl World {
         self.watches.take_entered(id)
     }
 
+    /// Whether `pop_left` would return an entity.
+    pub fn any_left(&self, id: WatchId) -> bool {
+        self.watches.any_left(id)
+    }
+
     /// Takes the entity with the lowest id of those that left. An entity that
     /// enters again before it is taken no longer counts.
     pub fn pop_left(&mut self, id: WatchId) -> Option<Left> {
