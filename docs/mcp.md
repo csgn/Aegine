@@ -31,14 +31,15 @@ To only let the client look at the world, put `--read-only` before the scripts.
 | `get` | Read certain entities |
 | `errors` | List runtime errors and script files that did not load |
 | `script_guide` | Read how the [script language](../crates/engine-script/LANGUAGE.md) works |
+| `read_script` | Read the source of a loaded script |
 | `check_script` | Find errors in a script without loading it |
 | `spawn`, `despawn` | Create or remove an entity |
 | `set`, `remove` | Change values, add or remove components |
 | `emit` | Send an event, which rules receive in the next frame |
-| `step` | Run up to 10,000 frames |
+| `step` | Run up to 10,000 frames, or until something happens |
 | `load_script` | Load a script or replace a loaded one |
 
-With `--read-only`, only the first six exist.
+With `--read-only`, only the first seven exist.
 
 You can ask, for example: "Spawn an enemy with 50 health, hit it twice and tell me how much health it has left." The assistant then makes calls like these:
 
@@ -50,6 +51,19 @@ emit         {"event": "hit", "fields": {"amount": 20}, "to": {"id": 0, "gen": 0
 emit         {"event": "hit", "fields": {"amount": 20}, "to": {"id": 0, "gen": 0}}
 step         {"frames": 1}
 query        {"with": ["Enemy"]}
+```
+
+To find out when it dies, the assistant lets `step` stop at a condition. Here it stops after the frame in which the entity gets the component `Dead`, and `frames` in the answer tells how many that took:
+
+```text
+step         {"frames": 600, "until": {"entity": {"id": 0, "gen": 0}, "with": ["Dead"]}}
+```
+
+A condition can also compare values, or wait until no entity matches:
+
+```text
+{"where": [{"component": "Health", "field": "value", "op": "<=", "value": 0}]}
+{"with": ["Enemy"], "without": ["Dead"], "none": true}
 ```
 
 ## Good to know
