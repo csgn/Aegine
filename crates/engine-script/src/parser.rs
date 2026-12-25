@@ -390,7 +390,7 @@ impl Parser {
     /// A `rule`, `on` or `fiber`, if one starts here. Inside a behavior,
     /// `behavior` is what its rules require: first the behavior itself.
     fn rule(&mut self, behavior: Option<&[Name]>) -> Result<Option<Rule>, Diagnostic> {
-        let pos = self.pos();
+        let (pos, start) = (self.pos(), self.at);
         let (mut name, trigger) = if self.eat("rule") {
             (self.name()?, Trigger::Frame)
         } else if self.eat("fiber") {
@@ -413,7 +413,9 @@ impl Parser {
         }
         let without = self.without()?;
         let body = self.block()?;
+        let tokens = self.tokens[start..self.at].iter();
         Ok(Some(Rule {
+            tokens: tokens.map(|t| t.kind.clone()).collect(),
             name,
             trigger,
             with,

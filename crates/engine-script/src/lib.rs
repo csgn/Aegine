@@ -5,15 +5,20 @@ mod check;
 mod code;
 mod diagnostic;
 mod fiber;
+mod file;
 mod lexer;
+mod live;
 mod parser;
 mod run;
 
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use engine_core::{FieldDef, Schema, World};
+use engine_core::{ComponentId, FieldDef, Schema, Value, World};
 
 pub use diagnostic::{Diagnostic, Pos};
+pub use file::{FileError, ScriptFile};
+pub use live::{load, LoadError};
 pub use run::{
     runtime_errors, Program, RuntimeError, RuntimeErrorKind, MAX_ENTITIES, MAX_FRAME_COMMANDS,
     MAX_FRAME_STEPS, MAX_PENDING_EVENTS, MAX_STEPS,
@@ -22,58 +27,85 @@ pub use run::{
 /// Compiles a script and registers its components in `world`. Components the
 /// script uses but does not declare must already be registered. On error the
 /// world is unchanged.
+///
+/// The script cannot change afterwards. Use `load` for one that can.
 pub fn compile(src: &str, world: &mut World) -> Result<Program, Vec<Diagnostic>> {
     let script = parser::parse(src).map_err(|e| vec![e])?;
-    let mut errors = check::check(&script, &world.registry);
-    errors.extend(conflicting_events(&script, world));
-    errors.sort_by_key(|e| (e.pos.line, e.pos.column));
+    let earlier = world.resource::<Compiled>();
+    let events = earlier.map_or(Vec::new(), |c| vec![&c.events, &c.live.events]);
+    let known = check::registered(&world.registry);
+    let errors = errors(&script, &known, &events);
     if !errors.is_empty() {
         return Err(errors);
     }
-    for component in script.components {
+    for component in &script.components {
         world
             .registry
             .register_dynamic(schema(component))
             .expect("names were checked");
     }
-    let events = script.events.into_iter().map(schema);
-    let events: code::Events = events.map(|s| (s.name.clone(), Rc::new(s))).collect();
-    if world.resource::<Compiled>().is_none() {
-        world.insert_resource(Compiled::default());
-    }
-    let compiled = world.resource_mut::<Compiled>().expect("just inserted");
-    let script_index = compiled.scripts;
-    compiled.scripts += 1;
-    compiled.events.extend(events.clone());
+    let events = events_of(&script);
+    let index = compiled(world).new_script();
     let names = code::Names {
         registry: &world.registry,
         events: &events,
+        used: Default::default(),
     };
     let rules = script.rules.iter();
-    let rules = rules.map(|rule| run::RuleSystem::new(script_index, rule, &names));
-    Ok(Program {
-        rules: rules.collect(),
-    })
+    let rules = rules.map(|rule| run::RuleSystem::new(index, rule, &names));
+    let rules = rules.collect();
+    let used = names.used.into_inner();
+    let compiled = compiled(world);
+    compiled.events.extend(events);
+    compiled.fixed.extend(used);
+    Ok(Program { rules })
 }
 
-/// What earlier scripts brought into a world.
+/// What scripts brought into a world.
 #[derive(Default)]
 struct Compiled {
+    /// How many scripts there are.
     scripts: u32,
+    /// Declared by scripts from `compile`.
     events: code::Events,
+    /// Components used by scripts from `compile`, which rely on their fields.
+    fixed: BTreeSet<ComponentId>,
+    live: live::Live,
+}
+
+impl Compiled {
+    /// Returns the index of the script.
+    fn new_script(&mut self) -> u32 {
+        self.scripts += 1;
+        self.scripts - 1
+    }
+}
+
+fn compiled(world: &mut World) -> &mut Compiled {
+    if world.resource::<Compiled>().is_none() {
+        world.insert_resource(Compiled::default());
+    }
+    world.resource_mut().expect("just inserted")
+}
+
+/// Checks a script against the components and events that exist already.
+fn errors(
+    script: &ast::Script,
+    known: &check::Components,
+    events: &[&code::Events],
+) -> Vec<Diagnostic> {
+    let mut errors = check::check(script, known);
+    errors.extend(conflicting_events(script, events));
+    errors.sort_by_key(|e| (e.pos.line, e.pos.column));
+    errors
 }
 
 /// Arguments are passed by position, so every script must declare an event
 /// with the same fields in the same order. Defaults may differ.
-fn conflicting_events(script: &ast::Script, world: &World) -> Vec<Diagnostic> {
-    let Some(compiled) = world.resource::<Compiled>() else {
-        return Vec::new();
-    };
+fn conflicting_events(script: &ast::Script, events: &[&code::Events]) -> Vec<Diagnostic> {
     let differs = |d: &&ast::Declaration| {
-        compiled.events.get(&d.name.text).is_some_and(|earlier| {
-            let earlier = earlier.fields.iter().map(|f| (&f.name, f.default.ty()));
-            !earlier.eq(d.fields.iter().map(|(name, v)| (&name.text, v.ty())))
-        })
+        let mut earlier = events.iter().filter_map(|events| events.get(&d.name.text));
+        earlier.any(|earlier| !same_fields(earlier, d))
     };
     let conflicts = script.events.iter().filter(differs);
     conflicts
@@ -85,13 +117,24 @@ fn conflicting_events(script: &ast::Script, world: &World) -> Vec<Diagnostic> {
         .collect()
 }
 
-fn schema(d: ast::Declaration) -> Schema {
-    let field = |(name, default): (ast::Name, _)| FieldDef {
-        name: name.text,
-        default,
+/// Whether the names, types and order of the fields match.
+fn same_fields(schema: &Schema, d: &ast::Declaration) -> bool {
+    let fields = schema.fields.iter().map(|f| (&f.name, f.default.ty()));
+    fields.eq(d.fields.iter().map(|(name, v)| (&name.text, v.ty())))
+}
+
+fn events_of(script: &ast::Script) -> code::Events {
+    let events = script.events.iter().map(schema);
+    events.map(|s| (s.name.clone(), Rc::new(s))).collect()
+}
+
+fn schema(d: &ast::Declaration) -> Schema {
+    let field = |(name, default): &(ast::Name, Value)| FieldDef {
+        name: name.text.clone(),
+        default: default.clone(),
     };
     Schema {
-        name: d.name.text,
-        fields: d.fields.into_iter().map(field).collect(),
+        name: d.name.text.clone(),
+        fields: d.fields.iter().map(field).collect(),
     }
 }

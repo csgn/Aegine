@@ -1,17 +1,30 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use engine_core::{FieldType, Registry, Value};
+use engine_core::{FieldType, Registry, Schema, Value};
 
 use crate::ast::*;
 use crate::diagnostic::{Diagnostic, Pos};
 
 type Fields = BTreeMap<String, FieldType>;
 
-/// Checks names and types against the script itself and the components already
-/// in `registry`. Returns every error, in source order.
-pub(crate) fn check(script: &Script, registry: &Registry) -> Vec<Diagnostic> {
+/// Components that a script can use without declaring them.
+pub(crate) type Components = BTreeMap<String, Fields>;
+
+pub(crate) fn field_types(schema: &Schema) -> Fields {
+    let fields = schema.fields.iter();
+    fields.map(|f| (f.name.clone(), f.default.ty())).collect()
+}
+
+pub(crate) fn registered(registry: &Registry) -> Components {
+    let schemas = registry.schemas();
+    schemas.map(|s| (s.name.clone(), field_types(s))).collect()
+}
+
+/// Checks names and types against the script itself and the `known` components.
+/// Returns every error, in source order.
+pub(crate) fn check(script: &Script, known: &Components) -> Vec<Diagnostic> {
     let mut checker = Checker {
-        registry,
+        known,
         components: BTreeMap::new(),
         events: BTreeMap::new(),
         with: Vec::new(),
@@ -29,8 +42,8 @@ pub(crate) fn check(script: &Script, registry: &Registry) -> Vec<Diagnostic> {
 }
 
 struct Checker<'a> {
-    registry: &'a Registry,
-    /// Declared in the script; the registry holds the others.
+    known: &'a Components,
+    /// Declared in the script.
     components: BTreeMap<&'a str, Fields>,
     events: BTreeMap<&'a str, Fields>,
     /// The current rule's `for` list.
@@ -106,7 +119,7 @@ impl<'a> Checker<'a> {
     }
 
     fn is_component(&self, name: &str) -> bool {
-        self.components.contains_key(name) || self.registry.id(name).is_some()
+        self.components.contains_key(name) || self.known.contains_key(name)
     }
 
     fn known_component(&mut self, name: &Name) {
@@ -363,13 +376,9 @@ impl<'a> Checker<'a> {
     /// unknown, which has been reported already.
     fn field_type(&mut self, component: &Name, field: &Name) -> Option<FieldType> {
         let name = component.text.as_str();
-        let ty = if let Some(fields) = self.components.get(name) {
-            fields.get(&field.text).copied()
-        } else {
-            let schema = self.registry.schema(self.registry.id(name)?);
-            let field = schema.fields.iter().find(|f| f.name == field.text);
-            field.map(|f| f.default.ty())
-        };
+        let declared = self.components.get(name);
+        let fields = declared.or_else(|| self.known.get(name))?;
+        let ty = fields.get(&field.text).copied();
         if ty.is_none() {
             let message = format!("component '{name}' has no field '{}'", field.text);
             self.error(field.pos, message);
@@ -511,7 +520,7 @@ impl<'a> Checker<'a> {
 mod tests {
     use super::*;
     use crate::parser::parse;
-    use engine_core::{FieldDef, Schema, Value};
+    use engine_core::FieldDef;
 
     fn errors(src: &str) -> Vec<String> {
         let mut registry = Registry::default();
@@ -524,7 +533,7 @@ mod tests {
         };
         registry.register_dynamic(host).unwrap();
         let script = parse(src).unwrap();
-        let errors = check(&script, &registry);
+        let errors = check(&script, &registered(&registry));
         errors.iter().map(ToString::to_string).collect()
     }
 

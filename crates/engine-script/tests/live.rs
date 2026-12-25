@@ -1,0 +1,295 @@
+mod common;
+
+use common::{id, spawn};
+use engine_core::{Entity, Event, Schedule, Value, World};
+use engine_script::{compile, load, runtime_errors, FileError, RuntimeErrorKind, ScriptFile};
+
+const DT: f64 = 0.1;
+
+struct Game {
+    w: World,
+    s: Schedule,
+}
+
+impl Game {
+    fn new(scripts: &[(&str, &str)]) -> Game {
+        let (w, s) = (World::new(), Schedule::default());
+        let mut game = Game { w, s };
+        for (name, src) in scripts {
+            assert_eq!(game.load(name, src), [""; 0]);
+        }
+        game
+    }
+
+    /// Loads a script and returns the errors.
+    fn load(&mut self, name: &str, src: &str) -> Vec<String> {
+        let errors = load(name, src, &mut self.w, &mut self.s).err();
+        let errors = errors.unwrap_or_default();
+        errors.iter().map(ToString::to_string).collect()
+    }
+
+    fn steps(&mut self, n: usize) {
+        for _ in 0..n {
+            self.s.step(&mut self.w, DT);
+        }
+    }
+
+    fn get(&self, e: Entity, field: &str) -> Value {
+        let (component, field) = field.split_once('.').unwrap();
+        self.w.get_field(e, id(&self.w, component), field).unwrap()
+    }
+
+    fn names(&self) -> Vec<&str> {
+        self.s.names().collect()
+    }
+}
+
+#[test]
+fn an_edited_rule_runs_from_the_next_frame() {
+    let mut g = Game::new(&[("a", "component A { n = 0 } rule r for A { A.n += 1 }")]);
+    let e = spawn(&mut g.w, &["A"]);
+    g.steps(2);
+    let edited = "component A { n = 0 } rule r for A { A.n += 10 }";
+    assert_eq!(g.load("a", edited), [""; 0]);
+    g.steps(1);
+    assert_eq!(g.get(e, "A.n"), Value::Int(12));
+}
+
+#[test]
+fn a_script_with_errors_leaves_the_old_one_running() {
+    let mut g = Game::new(&[(
+        "a.script",
+        "component A { n = 0 } rule r for A { A.n += 1 }",
+    )]);
+    let e = spawn(&mut g.w, &["A"]);
+    for (src, want) in [
+        (
+            "component A { n = 0 ",
+            "a.script:1:21: expected '}', found end of file",
+        ),
+        (
+            "component A { m = 0 } rule r for A { A.n += 1 }",
+            "a.script:1:40: component 'A' has no field 'n'",
+        ),
+    ] {
+        assert_eq!(g.load("a.script", src), [want]);
+    }
+    g.steps(3);
+    assert_eq!(g.get(e, "A.n"), Value::Int(3));
+}
+
+#[test]
+fn entities_follow_an_edited_component() {
+    let mut g = Game::new(&[("a", "component A { speed = 1, hp = 5 }")]);
+    let (a, b) = (spawn(&mut g.w, &["A"]), spawn(&mut g.w, &["A"]));
+    let component = id(&g.w, "A");
+    g.w.set_field(b, component, "hp", Value::Int(3)).unwrap();
+    let src = "component A { shield = 9, hp = 6, speed = 2 } rule r for A { A.shield += A.speed }";
+    assert_eq!(g.load("a", src), [""; 0]);
+    assert_eq!(id(&g.w, "A"), component);
+    g.steps(1);
+    let values = |e| ["A.shield", "A.hp", "A.speed"].map(|f| g.get(e, f));
+    assert_eq!(values(a), [11, 6, 2].map(Value::Int));
+    assert_eq!(values(b), [11, 3, 2].map(Value::Int));
+}
+
+#[test]
+fn a_removed_component_keeps_its_values_until_it_returns() {
+    let mut g = Game::new(&[("a", "component A { n = 0 } rule r for A { A.n += 1 }")]);
+    let e = spawn(&mut g.w, &["A"]);
+    g.steps(2);
+    assert_eq!(g.load("a", ""), [""; 0]);
+    g.steps(2);
+    let unknown = "a:1:12: unknown component 'A'";
+    assert_eq!(g.load("a", "rule r for A { }"), [unknown]);
+    let src = "component A { n = 0 } rule r for A { A.n += 1 }";
+    assert_eq!(g.load("a", src), [""; 0]);
+    g.steps(1);
+    assert_eq!(g.get(e, "A.n"), Value::Int(3));
+}
+
+#[test]
+fn only_edited_fibers_start_again() {
+    let src = |comment, step| {
+        format!(
+            "{comment} component A {{ x = 0, y = 0 }} component B {{ n = 1 }}
+             fiber same for A, B {{ let start = 10 wait 0.35 A.x = start + B.n }}
+             fiber edited for A {{ A.y += {step} wait 100.0 }}"
+        )
+    };
+    let mut g = Game::new(&[("a", &src("", 1))]);
+    let e = spawn(&mut g.w, &["A", "B"]);
+    g.steps(3);
+    assert_eq!(g.load("a", &src("// moved down\n\n", 5)), [""; 0]);
+    g.steps(2);
+    assert_eq!(g.get(e, "A.x"), Value::Int(11));
+    assert_eq!(g.get(e, "A.y"), Value::Int(6));
+    assert!(runtime_errors(&g.w).is_empty());
+}
+
+#[test]
+fn fibers_start_again_if_a_field_they_use_changes_its_type() {
+    let src = |n| {
+        format!(
+            "component A {{ n = {n} }} component Done {{}}
+             fiber f for A {{ let old = A.n wait 0.25 if old == A.n {{ add Done }} }}"
+        )
+    };
+    let mut g = Game::new(&[("a", &src("1"))]);
+    let e = spawn(&mut g.w, &["A"]);
+    g.steps(2);
+    assert_eq!(g.load("a", &src("1.0")), [""; 0]);
+    g.steps(5);
+    assert!(runtime_errors(&g.w).is_empty());
+    assert!(g.w.has(e, id(&g.w, "Done")));
+}
+
+#[test]
+fn scripts_keep_their_place_in_the_order() {
+    let mut g = Game::new(&[
+        ("a", "component A {} rule a for A {}"),
+        ("b", "rule b for A {}"),
+    ]);
+    assert_eq!(g.names(), ["a", "b"]);
+    let src = "component A {} rule a2 for A {} rule a3 for A {}";
+    assert_eq!(g.load("a", src), [""; 0]);
+    assert_eq!(g.names(), ["a2", "a3", "b"]);
+}
+
+#[test]
+fn a_change_across_two_scripts_waits_for_both() {
+    let b = |field| format!("rule b for A {{ A.{field} += 1 }}");
+    let mut g = Game::new(&[("a", "component A { n = 0 }"), ("b", &b("n"))]);
+    let e = spawn(&mut g.w, &["A"]);
+    let renamed = "component A { count = 0 }";
+    let want = "b:1:18: component 'A' has no field 'n'";
+    assert_eq!(g.load("a", renamed), [want]);
+    g.steps(1);
+    assert_eq!(g.get(e, "A.n"), Value::Int(1));
+    assert_eq!(g.load("b", &b("count")), [""; 0]);
+    g.steps(1);
+    assert_eq!(g.get(e, "A.count"), Value::Int(1));
+}
+
+#[test]
+fn a_broken_script_does_not_block_the_others() {
+    let b = |n| format!("rule b for A {{ A.n += {n} }}");
+    let mut g = Game::new(&[("a", "component A { n = 0 }"), ("b", &b(1))]);
+    let e = spawn(&mut g.w, &["A"]);
+    assert_eq!(g.load("a", "component").len(), 1);
+    assert_eq!(g.load("b", &b(5)), [""; 0]);
+    g.steps(1);
+    assert_eq!(g.get(e, "A.n"), Value::Int(5));
+}
+
+#[test]
+fn a_script_that_never_loaded_is_forgotten() {
+    let mut g = Game::new(&[("a", "component A {}")]);
+    assert_eq!(g.load("b", "rule b for Nope {}").len(), 1);
+    assert_eq!(g.load("a", "component A { n = 0 }"), [""; 0]);
+}
+
+#[test]
+fn waiting_events_fit_the_edited_declaration() {
+    let src = |fields| {
+        format!(
+            "component A {{ n = 0 }} event e {{ {fields} }}
+             on e for A {{ A.n = event.b * 10 + event.a }}"
+        )
+    };
+    let mut g = Game::new(&[("a", &src("a = 1, b = 1"))]);
+    let e = spawn(&mut g.w, &["A"]);
+    g.w.emit(Event {
+        name: "e".into(),
+        args: vec![Value::Int(3), Value::Int(4)],
+        source: None,
+    });
+    assert_eq!(g.load("a", &src("new = 0, b = 1, a = 1")), [""; 0]);
+    g.steps(1);
+    assert_eq!(g.get(e, "A.n"), Value::Int(43));
+    assert!(runtime_errors(&g.w).is_empty());
+}
+
+#[test]
+fn compiled_scripts_are_protected() {
+    let mut g = Game::new(&[(
+        "a",
+        "component A { n = 0 } component Free { n = 0 } event e { a = 1 }",
+    )]);
+    let fixed = "rule fixed for A { A.n += 1 } on e for A { }";
+    assert!(compile("event e { a = 1 }", &mut g.w).is_ok());
+    assert!(compile("event e { a = 1.0 }", &mut g.w).is_err());
+    let fixed = compile(&format!("event e {{ a = 1 }} {fixed}"), &mut g.w);
+    fixed.unwrap().install(&mut g.s);
+    let src = "component A { x = 0, n = 0 } component Free { x = 1 } event e { b = 1 }";
+    assert_eq!(
+        g.load("a", src),
+        [
+            "a:1:11: 'A' is used by a script that cannot be reloaded, so its fields must stay the same",
+            "a:1:61: event 'e' is declared differently by an earlier script",
+        ]
+    );
+    let src = "component A { n = 5 } component Free { x = 1 } event e { a = 2 }";
+    assert_eq!(g.load("a", src), [""; 0]);
+    let e = spawn(&mut g.w, &["A"]);
+    g.steps(1);
+    assert_eq!(g.get(e, "A.n"), Value::Int(6));
+}
+
+#[test]
+fn runtime_errors_of_the_old_version_are_dropped() {
+    let src = |n| format!("component A {{ n = 0 }} rule r for A {{ A.n = 1 / {n} }}");
+    let b = "rule b for A { A.n = 1 / 0 }";
+    let mut g = Game::new(&[("a", &src(0)), ("b", b)]);
+    spawn(&mut g.w, &["A"]);
+    g.steps(1);
+    assert_eq!(runtime_errors(&g.w).len(), 2);
+    assert_eq!(g.load("a", &src(1)), [""; 0]);
+    g.steps(1);
+    let errors: Vec<_> = runtime_errors(&g.w)
+        .iter()
+        .map(|e| (e.script, e.count))
+        .collect();
+    assert_eq!(errors, [(1, 2)]);
+    assert_eq!(
+        runtime_errors(&g.w)[0].kind,
+        RuntimeErrorKind::DivisionByZero
+    );
+}
+
+#[test]
+fn files_are_loaded_again_when_they_change() {
+    let name = format!("aegine-live-{}.script", std::process::id());
+    let path = std::env::temp_dir().join(name);
+    let write = |n: &str| {
+        let src = format!("component A {{ n = 0 }} rule r for A {{ A.n += {n} }}");
+        std::fs::write(&path, src).unwrap();
+    };
+    let mut g = Game::new(&[]);
+    let mut file = ScriptFile::new(&path);
+    assert!(matches!(
+        file.poll(&mut g.w, &mut g.s),
+        Err(FileError::Io(_))
+    ));
+    write("1");
+    assert!(file.poll(&mut g.w, &mut g.s).unwrap());
+    let e = spawn(&mut g.w, &["A"]);
+    assert!(!file.poll(&mut g.w, &mut g.s).unwrap());
+    write("100");
+    // The editor may still be writing, so the file must stay the same for one
+    // more poll.
+    assert!(!file.poll(&mut g.w, &mut g.s).unwrap());
+    assert!(file.poll(&mut g.w, &mut g.s).unwrap());
+    g.steps(1);
+    assert_eq!(g.get(e, "A.n"), Value::Int(100));
+    write("'broken'");
+    assert!(!file.poll(&mut g.w, &mut g.s).unwrap());
+    let error = file.poll(&mut g.w, &mut g.s).unwrap_err().to_string();
+    assert!(error.starts_with(path.to_str().unwrap()), "{error}");
+    // Reported once.
+    assert!(!file.poll(&mut g.w, &mut g.s).unwrap());
+    std::fs::remove_file(&path).unwrap();
+    assert!(!file.poll(&mut g.w, &mut g.s).unwrap());
+    g.steps(1);
+    assert_eq!(g.get(e, "A.n"), Value::Int(200));
+}

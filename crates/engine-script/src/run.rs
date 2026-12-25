@@ -1,9 +1,11 @@
+use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use engine_core::{
-    Commands, ComponentInit, EcsError, Entity, Event, FieldType, Schedule, Schema, Value, World,
+    Commands, ComponentInit, EcsError, Entity, Event, FieldType, Schedule, Schema, System, Value,
+    World,
 };
 
 use crate::ast::{BinaryOp, Name, Rule, Trigger, UnaryOp};
@@ -60,7 +62,8 @@ pub enum RuntimeErrorKind {
 /// An error that stopped a rule for one entity. Repeats are counted, not listed.
 #[derive(Clone, PartialEq, Debug)]
 pub struct RuntimeError {
-    /// Which script: 0 for the first one compiled for this world, and so on.
+    /// Which script: 0 for the first one compiled or loaded for this world, and
+    /// so on. Loading a script again keeps its number.
     pub script: u32,
     pub rule: String,
     pub pos: Pos,
@@ -78,6 +81,13 @@ pub fn runtime_errors(world: &World) -> &[RuntimeError] {
     world.resource::<ErrorLog>().map_or(&[], |log| &log.0)
 }
 
+/// Forgets the errors of a script.
+pub(crate) fn clear_errors(world: &mut World, script: u32) {
+    if let Some(log) = world.resource_mut::<ErrorLog>() {
+        log.0.retain(|e| e.script != script);
+    }
+}
+
 /// A checked script, ready to run.
 pub struct Program {
     pub(crate) rules: Vec<RuleSystem>,
@@ -87,12 +97,9 @@ impl Program {
     /// Adds every rule to `schedule` as a system, in source order. Step that
     /// schedule only with the world the script was compiled for.
     pub fn install(self, schedule: &mut Schedule) {
-        for system in self.rules {
-            let name = system.name.text.clone();
-            let mut fibers = Fibers::default();
-            schedule.add(&name, move |w: &mut World, c: &mut Commands, dt: f64| {
-                system.step(&mut fibers, w, c, dt);
-            });
+        for rule in self.rules {
+            let (name, system) = rule.into_system(Rc::default());
+            schedule.add(&name, system);
         }
     }
 }
@@ -146,6 +153,15 @@ impl RuleSystem {
             costs: code.iter().map(Op::cost).collect(),
             code,
         }
+    }
+
+    /// Returns the name too. `fibers` is the progress so far.
+    pub(crate) fn into_system(self, fibers: Rc<RefCell<Fibers>>) -> (String, System) {
+        let name = self.name.text.clone();
+        let step = move |w: &mut World, c: &mut Commands, dt: f64| {
+            self.step(&mut fibers.borrow_mut(), w, c, dt);
+        };
+        (name, Box::new(step))
     }
 
     /// Runs one frame.

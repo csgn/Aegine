@@ -1,6 +1,7 @@
 use engine_core::{FieldType, Value};
 
 use crate::diagnostic::Pos;
+use crate::lexer::TokenKind;
 
 #[derive(Clone, PartialEq, Debug)]
 pub(crate) struct Name {
@@ -146,6 +147,8 @@ pub(crate) struct Rule {
     pub(crate) with: Vec<Name>,
     pub(crate) without: Vec<Name>,
     pub(crate) body: Vec<Stmt>,
+    /// The source without blanks and comments, to tell if a rule was edited.
+    pub(crate) tokens: Vec<TokenKind>,
 }
 #[derive(Clone, PartialEq, Debug)]
 pub(crate) struct Script {

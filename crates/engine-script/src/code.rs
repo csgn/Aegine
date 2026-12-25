@@ -1,7 +1,8 @@
 //! The form of a rule body that runs: a flat list of ops in which every name is
 //! resolved to an id or index.
 
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use engine_core::{ComponentId, FieldType, Registry, Schema, Value};
@@ -173,6 +174,8 @@ impl Op {
 pub(crate) struct Names<'a> {
     pub(crate) registry: &'a Registry,
     pub(crate) events: &'a Events,
+    /// The components looked up so far.
+    pub(crate) used: RefCell<BTreeSet<ComponentId>>,
 }
 
 const CHECKED: &str = "the checker finds unknown names";
@@ -191,7 +194,9 @@ impl Names<'_> {
     }
 
     fn component(&self, name: &Name) -> ComponentId {
-        self.registry.id(&name.text).expect(CHECKED)
+        let id = self.registry.id(&name.text).expect(CHECKED);
+        self.used.borrow_mut().insert(id);
+        id
     }
 }
 
@@ -452,6 +457,7 @@ mod tests {
         let names = Names {
             registry: &registry,
             events: &Events::new(),
+            used: RefCell::default(),
         };
         let ops = lower(&script.rules[0].body, None, &names);
         ops.iter()

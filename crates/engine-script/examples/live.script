@@ -1,0 +1,7 @@
+// Edit and save this file while `cargo run --example live` is running.
+component Position { x = 0.0 }
+component Speed { value = 1.0 }
+
+rule move for Position, Speed {
+    Position.x += Speed.value * dt
+}
