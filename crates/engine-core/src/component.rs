@@ -1,0 +1,66 @@
+use std::collections::BTreeMap;
+
+use crate::storage::{Column, DynColumn, TypedColumn};
+use crate::value::{EcsError, Reflect, Schema};
+
+/// Identifies a component within the `Registry` that issued it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+pub struct ComponentId(pub u32);
+
+struct ComponentInfo {
+    schema: Schema,
+    new_column: fn(&Schema) -> Box<dyn Column>,
+}
+
+/// All known components, compiled and run-time defined, in one namespace.
+#[derive(Default)]
+pub struct Registry {
+    components: Vec<ComponentInfo>,
+    by_name: BTreeMap<String, ComponentId>,
+}
+
+impl Registry {
+    pub fn register<T: Reflect + Default>(&mut self) -> Result<ComponentId, EcsError> {
+        self.insert(T::schema(), |_| {
+            Box::new(TypedColumn::<T> { rows: Vec::new() })
+        })
+    }
+
+    pub fn register_dynamic(&mut self, s: Schema) -> Result<ComponentId, EcsError> {
+        self.insert(s, |s| {
+            Box::new(DynColumn {
+                fields: s.fields.clone(),
+                rows: Vec::new(),
+            })
+        })
+    }
+
+    fn insert(
+        &mut self,
+        schema: Schema,
+        new_column: fn(&Schema) -> Box<dyn Column>,
+    ) -> Result<ComponentId, EcsError> {
+        if self.by_name.contains_key(&schema.name) {
+            return Err(EcsError::DuplicateComponent);
+        }
+        let id = ComponentId(self.components.len() as u32);
+        self.by_name.insert(schema.name.clone(), id);
+        self.components.push(ComponentInfo { schema, new_column });
+        Ok(id)
+    }
+
+    pub fn id(&self, name: &str) -> Option<ComponentId> {
+        self.by_name.get(name).copied()
+    }
+
+    /// Panics if `id` was not issued by this registry.
+    pub fn schema(&self, id: ComponentId) -> &Schema {
+        &self.components[id.0 as usize].schema
+    }
+
+    /// Panics if `id` was not issued by this registry.
+    pub fn new_column(&self, id: ComponentId) -> Box<dyn Column> {
+        let info = &self.components[id.0 as usize];
+        (info.new_column)(&info.schema)
+    }
+}

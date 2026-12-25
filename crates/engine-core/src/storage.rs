@@ -1,0 +1,125 @@
+use std::any::Any;
+
+use crate::value::{EcsError, FieldDef, Reflect, Value};
+
+/// One component's values for every row of an archetype.
+///
+/// `row` must be in bounds, except in `get`, which returns `None`.
+pub trait Column {
+    fn len(&self) -> usize;
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    fn push_default(&mut self);
+    /// Removes `row`; the last row takes its place.
+    fn swap_remove(&mut self, row: usize);
+    /// Like `swap_remove`, but appends the value to `dst`, which must be a
+    /// column of the same component.
+    fn move_to(&mut self, row: usize, dst: &mut dyn Column);
+    fn get(&self, row: usize, field: &str) -> Option<Value>;
+    fn set(&mut self, row: usize, field: &str, v: Value) -> Result<(), EcsError>;
+    fn as_any(&self) -> &dyn Any;
+    fn as_any_mut(&mut self) -> &mut dyn Any;
+}
+
+const COLUMN_MISMATCH: &str = "move_to between columns of different components";
+
+/// Column of a component compiled in Rust.
+pub(crate) struct TypedColumn<T> {
+    pub(crate) rows: Vec<T>,
+}
+
+impl<T: Reflect + Default> Column for TypedColumn<T> {
+    fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    fn push_default(&mut self) {
+        self.rows.push(T::default());
+    }
+
+    fn swap_remove(&mut self, row: usize) {
+        self.rows.swap_remove(row);
+    }
+
+    fn move_to(&mut self, row: usize, dst: &mut dyn Column) {
+        let dst = dst
+            .as_any_mut()
+            .downcast_mut::<Self>()
+            .expect(COLUMN_MISMATCH);
+        dst.rows.push(self.rows.swap_remove(row));
+    }
+
+    fn get(&self, row: usize, field: &str) -> Option<Value> {
+        self.rows.get(row)?.get(field)
+    }
+
+    fn set(&mut self, row: usize, field: &str, v: Value) -> Result<(), EcsError> {
+        self.rows[row].set(field, v)
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+}
+
+/// Column of a component defined at run time. Values follow the field order.
+pub(crate) struct DynColumn {
+    pub(crate) fields: Vec<FieldDef>,
+    pub(crate) rows: Vec<Vec<Value>>,
+}
+
+impl DynColumn {
+    fn field_index(&self, field: &str) -> Option<usize> {
+        self.fields.iter().position(|f| f.name == field)
+    }
+}
+
+impl Column for DynColumn {
+    fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    fn push_default(&mut self) {
+        self.rows
+            .push(self.fields.iter().map(|f| f.default.clone()).collect());
+    }
+
+    fn swap_remove(&mut self, row: usize) {
+        self.rows.swap_remove(row);
+    }
+
+    fn move_to(&mut self, row: usize, dst: &mut dyn Column) {
+        let dst = dst
+            .as_any_mut()
+            .downcast_mut::<Self>()
+            .expect(COLUMN_MISMATCH);
+        dst.rows.push(self.rows.swap_remove(row));
+    }
+
+    fn get(&self, row: usize, field: &str) -> Option<Value> {
+        let i = self.field_index(field)?;
+        Some(self.rows.get(row)?[i].clone())
+    }
+
+    fn set(&mut self, row: usize, field: &str, v: Value) -> Result<(), EcsError> {
+        let i = self.field_index(field).ok_or(EcsError::UnknownField)?;
+        if v.ty() != self.fields[i].default.ty() {
+            return Err(EcsError::TypeMismatch);
+        }
+        self.rows[row][i] = v;
+        Ok(())
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+}
