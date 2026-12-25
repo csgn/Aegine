@@ -14,6 +14,7 @@ Notable changes to Aegine, newest first. The format follows [Keep a Changelog](h
 - `World::dump`, which returns every entity as JSON.
 - Entity references as field values (`Value::Entity`, `Option<Entity>` in Rust).
 - `Commands::apply_with`, which reports failed commands instead of panicking.
+- `World::get_field_at` and `World::set_field_at`, which access a field by index instead of by name.
 - `Schedule::step_with`, which reports when each system is done, for example to time it.
 
 **Scripting language**
@@ -33,6 +34,7 @@ Notable changes to Aegine, newest first. The format follows [Keep a Changelog](h
 
 ### Changed
 
+- Names in scripts are looked up once, when the script is compiled. Scripts that read many fields or use many locals run up to twice as fast.
 - `none`, `self`, `with`, `as`, `each` and `to` are now reserved words. Scripts that use them as names for components, events, rules or locals no longer compile.
 
 ### Fixed

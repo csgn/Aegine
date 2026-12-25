@@ -6,9 +6,7 @@ Measurements come from [docs/benchmarks.md](docs/benchmarks.md) and from Callgri
 
 ## Performance
 
-- [ ] **Look up names once, not on every access.** Rules find components, fields and locals by comparing text each time. Comparing names and finding component ids takes 33% of all instructions in `game` and 21% in `script/rule`. Resolve them to indices when a script is installed.
-- [ ] **Stop allocating for every local.** Each `let`, `with` and `each` copies the name of its local, which causes 80,000 allocations per frame in `script/each`. Indices for locals, as above, would remove this too.
-- [ ] **Add a spatial index.** Finding the nearest enemy takes over 90% of the `game` frame, because every turret looks at every enemy. This needs a language design first, for example a way to limit `each` to a distance.
+- [ ] **Add a spatial index.** Finding the nearest enemy takes about 90% of the `game` frame, because every turret looks at every enemy. This needs a language design first, for example a way to limit `each` to a distance.
 - [ ] **Make `World::dump` cheaper.** It uses 50 MiB and about 50 ms for 10,000 entities, and over half of the instructions are spent allocating and freeing memory. Do this before the MCP bridge, which will rely on it. Writing JSON directly to a stream would avoid building it in memory.
 
 ## Features
@@ -19,7 +17,7 @@ Measurements come from [docs/benchmarks.md](docs/benchmarks.md) and from Callgri
 
 ## Known problems
 
-- [ ] **Some steps cost far more than others, so `MAX_FRAME_STEPS` does not always prevent a long frame.** Known cases: rules with thousands of locals, and `add` or `remove` on entities with hundreds of components (14 s for one frame in an extreme test).
+- [ ] **Some steps cost far more than others, so `MAX_FRAME_STEPS` does not always prevent a long frame.** Known case: `add` or `remove` on entities with hundreds of components (14 s for one frame in an extreme test).
 - [ ] **The first search of each `each` is not counted as work.** Thousands of different `each` statements in one rule can use gigabytes of memory.
 - [ ] **Stored strings are not limited over several frames.** The limits apply per frame, so many entities with long strings still add up. Sharing strings instead of copying them would solve this.
 - [ ] **Compiling extreme scripts is slow or uses much memory.** Examples: 40,000 locals in one rule, or thousands of rules in a behavior with thousands of required components.

@@ -16,22 +16,22 @@ Times depend on the machine, so compare only reports from the same one. On a sha
 
 | Scenario | Median | p95 | Max | Budget | Allocations | Allocated | Peak | Growth |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|
-| `core/query` | 20.1 µs | 25.9 µs | 43.1 µs | 0.1% | 1 | 78.1 KiB | 853.2 KiB | 0 B |
-| `core/typed` | 126.9 µs | 180.8 µs | 245.8 µs | 0.8% | 1 | 78.1 KiB | 853.2 KiB | 0 B |
-| `core/by-name` | 291.3 µs | 353.4 µs | 396.4 µs | 1.7% | 1 | 78.1 KiB | 853.2 KiB | 0 B |
-| `core/add-remove` | 962.4 µs | 1.20 ms | 1.40 ms | 5.8% | 15014 | 1.5 MiB | 1.8 MiB | 0 B |
-| `core/spawn` | 299.7 µs | 353.7 µs | 513.5 µs | 1.8% | 6010 | 240.0 KiB | 937.0 KiB | 0 B |
-| `core/dump` | 68.27 ms | 71.81 ms | 73.92 ms | – | 310005 | 72.1 MiB | 50.2 MiB | 0 B |
-| `script/rule` | 1.20 ms | 1.24 ms | 1.35 ms | 7.2% | 2 | 78.1 KiB | 855.2 KiB | 0 B |
-| `script/branches` | 3.38 ms | 3.57 ms | 3.85 ms | 20.3% | 20002 | 1.9 MiB | 1.4 MiB | 0 B |
-| `script/waiting` | 950.4 µs | 1.01 ms | 1.16 ms | 5.7% | 2 | 78.1 KiB | 2.5 MiB | 0 B |
-| `script/waking` | 1.89 ms | 1.95 ms | 2.08 ms | 11.3% | 2 | 78.1 KiB | 2.8 MiB | 0 B |
-| `script/events` | 2.21 ms | 2.32 ms | 2.42 ms | 13.3% | 25016 | 762.8 KiB | 2.3 MiB | 0 B |
-| `script/with` | 2.15 ms | 2.24 ms | 2.32 ms | 12.9% | 20002 | 1.9 MiB | 1.4 MiB | 0 B |
-| `script/each` | 9.93 ms | 10.29 ms | 10.65 ms | 59.6% | 80406 | 139.4 KiB | 38.3 KiB | 0 B |
-| `script/spawn` | 519.1 µs | 555.1 µs | 599.6 µs | 3.1% | 5031 | 503.4 KiB | 495.5 KiB | 0 B |
-| `script/compile` | 1.82 ms | 1.90 ms | 1.97 ms | – | 16702 | 3.1 MiB | 1.6 MiB | 0 B |
-| `game` | 44.96 ms | 71.89 ms | 76.85 ms | 269.8% | 215221 | 282.8 KiB | 583.3 KiB | 400 B |
+| `core/query` | 16.8 µs | 20.9 µs | 106.5 µs | 0.1% | 1 | 78.1 KiB | 853.4 KiB | 0 B |
+| `core/typed` | 145.3 µs | 191.1 µs | 235.0 µs | 0.9% | 1 | 78.1 KiB | 853.4 KiB | 0 B |
+| `core/by-name` | 299.8 µs | 339.4 µs | 398.9 µs | 1.8% | 1 | 78.1 KiB | 853.4 KiB | 0 B |
+| `core/add-remove` | 581.7 µs | 707.4 µs | 959.5 µs | 3.5% | 15014 | 1.5 MiB | 1.8 MiB | 0 B |
+| `core/spawn` | 174.2 µs | 197.8 µs | 240.6 µs | 1.0% | 6010 | 240.0 KiB | 937.3 KiB | 0 B |
+| `core/dump` | 47.33 ms | 55.94 ms | 81.39 ms | – | 310005 | 72.1 MiB | 50.2 MiB | 0 B |
+| `script/rule` | 666.9 µs | 836.1 µs | 953.5 µs | 4.0% | 1 | 78.1 KiB | 854.5 KiB | 0 B |
+| `script/branches` | 1.39 ms | 1.47 ms | 1.71 ms | 8.3% | 10001 | 1015.6 KiB | 1.4 MiB | 0 B |
+| `script/waiting` | 664.5 µs | 1.21 ms | 1.44 ms | 4.0% | 1 | 78.1 KiB | 2.5 MiB | 0 B |
+| `script/waking` | 1.15 ms | 1.75 ms | 1.83 ms | 6.9% | 1 | 78.1 KiB | 2.8 MiB | 0 B |
+| `script/events` | 1.59 ms | 1.69 ms | 1.74 ms | 9.5% | 25014 | 762.7 KiB | 2.3 MiB | 0 B |
+| `script/with` | 1.19 ms | 1.25 ms | 1.44 ms | 7.1% | 10001 | 1015.6 KiB | 1.4 MiB | 0 B |
+| `script/each` | 5.61 ms | 5.78 ms | 6.04 ms | 33.7% | 404 | 42.5 KiB | 36.7 KiB | 0 B |
+| `script/spawn` | 386.2 µs | 449.8 µs | 760.9 µs | 2.3% | 5029 | 503.4 KiB | 494.0 KiB | 0 B |
+| `script/compile` | 1.38 ms | 1.47 ms | 1.52 ms | – | 14699 | 2.7 MiB | 1.6 MiB | 0 B |
+| `game` | 21.02 ms | 25.27 ms | 38.33 ms | 126.1% | 210 | 66.2 KiB | 607.6 KiB | 260 B |
 
 ## What each scenario does
 
@@ -62,27 +62,27 @@ Average per frame, including the commands the system queued. Systems below 1% ar
 
 | System | Time | Share |
 |---|--:|--:|
-| `spawn` | 279.0 µs | 91.9% |
-| `despawn` | 24.5 µs | 8.1% |
+| `spawn` | 155.0 µs | 86.5% |
+| `despawn` | 24.3 µs | 13.5% |
 
 ### `script/events`
 
 | System | Time | Share |
 |---|--:|--:|
-| `on e` | 1.36 ms | 61.2% |
-| `send` | 862.0 µs | 38.8% |
+| `on e` | 897.5 µs | 59.1% |
+| `send` | 621.3 µs | 40.9% |
 
 ### `script/spawn`
 
 | System | Time | Share |
 |---|--:|--:|
-| `fire` | 458.4 µs | 88.5% |
-| `expire` | 59.8 µs | 11.5% |
+| `fire` | 325.3 µs | 85.6% |
+| `expire` | 54.9 µs | 14.4% |
 
 ### `game`
 
 | System | Time | Share |
 |---|--:|--:|
-| `Turret.aim` | 44.05 ms | 93.3% |
-| `collide` | 2.33 ms | 4.9% |
-| `move` | 793.5 µs | 1.7% |
+| `Turret.aim` | 18.77 ms | 93.4% |
+| `collide` | 829.3 µs | 4.1% |
+| `move` | 472.5 µs | 2.4% |
