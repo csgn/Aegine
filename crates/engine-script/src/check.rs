@@ -1,0 +1,444 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use engine_core::{FieldType, Registry, Value};
+
+use crate::ast::*;
+use crate::diagnostic::{Diagnostic, Pos};
+
+type Fields = BTreeMap<String, FieldType>;
+
+/// Checks names and types against the script itself and the components already
+/// in `registry`. Returns every error, in source order.
+pub(crate) fn check(script: &Script, registry: &Registry) -> Vec<Diagnostic> {
+    let mut checker = Checker {
+        registry,
+        components: BTreeMap::new(),
+        events: BTreeMap::new(),
+        with: Vec::new(),
+        event: None,
+        locals: Vec::new(),
+        errors: Vec::new(),
+    };
+    checker.script(script);
+    let mut errors = checker.errors;
+    errors.sort_by_key(|e| (e.pos.line, e.pos.column));
+    errors
+}
+
+struct Checker<'a> {
+    registry: &'a Registry,
+    /// Declared in the script; the registry holds the others.
+    components: BTreeMap<&'a str, Fields>,
+    events: BTreeMap<&'a str, Fields>,
+    /// The current rule's `for` list.
+    with: Vec<&'a str>,
+    /// The event the current rule handles.
+    event: Option<&'a Name>,
+    /// Visible locals. The type is `None` if finding it already failed.
+    locals: Vec<(&'a str, Option<FieldType>)>,
+    errors: Vec<Diagnostic>,
+}
+
+impl<'a> Checker<'a> {
+    fn error(&mut self, pos: Pos, message: String) {
+        self.errors.push(Diagnostic::new(pos, message));
+    }
+
+    fn script(&mut self, script: &'a Script) {
+        for d in &script.components {
+            let fields = self.declared_fields(d);
+            let name = d.name.text.as_str();
+            if self.is_component(name) {
+                self.error(d.name.pos, format!("duplicate component '{name}'"));
+            } else {
+                self.components.insert(name, fields);
+            }
+        }
+        for d in &script.events {
+            let fields = self.declared_fields(d);
+            let name = d.name.text.as_str();
+            if self.events.contains_key(name) {
+                self.error(d.name.pos, format!("duplicate event '{name}'"));
+            } else {
+                self.events.insert(name, fields);
+            }
+        }
+        let mut rules = BTreeSet::new();
+        for rule in &script.rules {
+            let name = &rule.name;
+            if matches!(rule.trigger, Trigger::Frame) && !rules.insert(&name.text) {
+                self.error(name.pos, format!("duplicate rule '{}'", name.text));
+            }
+            self.rule(rule);
+        }
+    }
+
+    fn declared_fields(&mut self, d: &Declaration) -> Fields {
+        let mut fields = Fields::new();
+        for (name, value) in &d.fields {
+            if fields.contains_key(&name.text) {
+                self.error(name.pos, format!("duplicate field '{}'", name.text));
+            } else {
+                fields.insert(name.text.clone(), value.ty());
+            }
+        }
+        fields
+    }
+
+    fn is_component(&self, name: &str) -> bool {
+        self.components.contains_key(name) || self.registry.id(name).is_some()
+    }
+
+    fn known_component(&mut self, name: &Name) {
+        if !self.is_component(&name.text) {
+            self.error(name.pos, format!("unknown component '{}'", name.text));
+        }
+    }
+
+    fn rule(&mut self, rule: &'a Rule) {
+        for name in rule.with.iter().chain(&rule.without) {
+            self.known_component(name);
+        }
+        self.with = rule.with.iter().map(|n| n.text.as_str()).collect();
+        for name in &rule.without {
+            if self.with.contains(&name.text.as_str()) {
+                let message = format!("'{}' is both required and excluded", name.text);
+                self.error(name.pos, message);
+            }
+        }
+        self.event = match &rule.trigger {
+            Trigger::Frame => None,
+            Trigger::Event(name) => {
+                self.known_event(name);
+                Some(name)
+            }
+        };
+        self.block(&rule.body);
+    }
+
+    fn known_event(&mut self, name: &Name) -> bool {
+        let known = self.events.contains_key(name.text.as_str());
+        if !known {
+            self.error(name.pos, format!("unknown event '{}'", name.text));
+        }
+        known
+    }
+
+    fn block(&mut self, body: &'a [Stmt]) {
+        let outer = self.locals.len();
+        for stmt in body {
+            self.stmt(stmt);
+        }
+        self.locals.truncate(outer);
+    }
+
+    fn stmt(&mut self, stmt: &'a Stmt) {
+        match &stmt.kind {
+            StmtKind::Let { name, value } => {
+                let ty = self.infer(value);
+                if self.locals.iter().any(|(n, _)| *n == name.text) {
+                    self.error(name.pos, format!("'{}' is already defined", name.text));
+                } else {
+                    self.locals.push((&name.text, ty));
+                }
+            }
+            StmtKind::Assign {
+                component,
+                field,
+                op,
+                value,
+            } => {
+                let mut ty = self.component_field(component, field);
+                if op.is_some() {
+                    ty = self.number(ty, field.pos);
+                }
+                self.expect(value, ty);
+            }
+            StmtKind::If {
+                condition,
+                then,
+                otherwise,
+            } => {
+                self.expect(condition, Some(FieldType::Bool));
+                self.block(then);
+                self.block(otherwise);
+            }
+            StmtKind::Emit { event, fields, .. } => {
+                let known = self.known_event(event);
+                let mut seen = BTreeSet::new();
+                for (name, value) in fields {
+                    if !seen.insert(&name.text) {
+                        self.error(name.pos, format!("duplicate field '{}'", name.text));
+                    }
+                    let ty = if known {
+                        self.event_field(event, name)
+                    } else {
+                        None
+                    };
+                    self.expect(value, ty);
+                }
+            }
+            StmtKind::Add(name) | StmtKind::Remove(name) => self.known_component(name),
+            StmtKind::Despawn => {}
+        }
+    }
+
+    fn event_field(&mut self, event: &Name, field: &Name) -> Option<FieldType> {
+        let ty = self.events.get(event.text.as_str())?.get(&field.text);
+        if ty.is_none() {
+            let message = format!("event '{}' has no field '{}'", event.text, field.text);
+            self.error(field.pos, message);
+            return None;
+        }
+        ty.copied()
+    }
+
+    fn component_field(&mut self, component: &Name, field: &Name) -> Option<FieldType> {
+        let name = component.text.as_str();
+        if !self.with.contains(&name) {
+            let message = format!("'{name}' is not in this rule's 'for' list");
+            self.error(component.pos, message);
+            return None;
+        }
+        let ty = if let Some(fields) = self.components.get(name) {
+            fields.get(&field.text).copied()
+        } else {
+            // An unknown component was reported at the `for` list.
+            let schema = self.registry.schema(self.registry.id(name)?);
+            let field = schema.fields.iter().find(|f| f.name == field.text);
+            field.map(|f| f.default.ty())
+        };
+        if ty.is_none() {
+            let message = format!("component '{name}' has no field '{}'", field.text);
+            self.error(field.pos, message);
+        }
+        ty
+    }
+
+    /// Checks `e` and that its type is `want`, if that is known.
+    fn expect(&mut self, e: &Expr, want: Option<FieldType>) {
+        let (Some(found), Some(want)) = (self.infer(e), want) else {
+            return;
+        };
+        if found == want {
+            return;
+        }
+        let hint = match (&e.kind, found, want) {
+            (ExprKind::Literal(Value::Int(v)), _, FieldType::Float) => format!("; write {v}.0"),
+            (_, FieldType::Int, FieldType::Float) => "; use float(...)".into(),
+            (_, FieldType::Float, FieldType::Int) => "; use int(...)".into(),
+            _ => String::new(),
+        };
+        self.error(e.pos, format!("expected {want:?}, found {found:?}{hint}"));
+    }
+
+    /// Reports `ty` unless it is a number; passes numbers through.
+    fn number(&mut self, ty: Option<FieldType>, pos: Pos) -> Option<FieldType> {
+        let ty = ty?;
+        if matches!(ty, FieldType::Int | FieldType::Float) {
+            return Some(ty);
+        }
+        self.error(pos, format!("expected a number, found {ty:?}"));
+        None
+    }
+
+    /// The type of `e`, or `None` after reporting why it has none.
+    fn infer(&mut self, e: &Expr) -> Option<FieldType> {
+        match &e.kind {
+            ExprKind::Literal(v) => Some(v.ty()),
+            ExprKind::Dt => Some(FieldType::Float),
+            ExprKind::Local(name) => {
+                let local = self.locals.iter().find(|(n, _)| n == name);
+                if let Some(&(_, ty)) = local {
+                    return ty;
+                }
+                self.error(e.pos, format!("unknown name '{name}'"));
+                None
+            }
+            ExprKind::Field { component, field } => self.component_field(component, field),
+            ExprKind::EventField(field) => match self.event {
+                Some(event) => self.event_field(event, field),
+                None => {
+                    let message = "'event' is only available in 'on' rules";
+                    self.error(e.pos, message.into());
+                    None
+                }
+            },
+            ExprKind::Has(name) => {
+                self.known_component(name);
+                Some(FieldType::Bool)
+            }
+            ExprKind::Convert(to, value) => {
+                let from = match to {
+                    FieldType::Int => FieldType::Float,
+                    _ => FieldType::Int,
+                };
+                if let Some(found) = self.infer(value).filter(|found| *found != from) {
+                    self.error(value.pos, format!("expected {from:?}, found {found:?}"));
+                }
+                Some(*to)
+            }
+            ExprKind::Unary(UnaryOp::Not, value) => {
+                self.expect(value, Some(FieldType::Bool));
+                Some(FieldType::Bool)
+            }
+            ExprKind::Unary(UnaryOp::Neg, value) => {
+                let ty = self.infer(value);
+                self.number(ty, value.pos)
+            }
+            ExprKind::Binary(op, left, right) => self.binary(*op, left, right),
+        }
+    }
+
+    fn binary(&mut self, op: BinaryOp, left: &Expr, right: &Expr) -> Option<FieldType> {
+        use BinaryOp::*;
+        match op {
+            Or | And => {
+                self.expect(left, Some(FieldType::Bool));
+                self.expect(right, Some(FieldType::Bool));
+                Some(FieldType::Bool)
+            }
+            Eq | Ne => {
+                let ty = self.infer(left);
+                self.expect(right, ty);
+                Some(FieldType::Bool)
+            }
+            Lt | Le | Gt | Ge => {
+                let ty = self.infer(left);
+                let ty = self.number(ty, left.pos);
+                self.expect(right, ty);
+                Some(FieldType::Bool)
+            }
+            Add | Sub | Mul | Div | Rem => {
+                let ty = self.infer(left);
+                let ty = self.number(ty, left.pos);
+                self.expect(right, ty);
+                ty
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parser::parse;
+    use engine_core::{FieldDef, Schema, Value};
+
+    fn errors(src: &str) -> Vec<String> {
+        let mut registry = Registry::default();
+        let host = Schema {
+            name: "Host".into(),
+            fields: vec![FieldDef {
+                name: "hp".into(),
+                default: Value::Int(1),
+            }],
+        };
+        registry.register_dynamic(host).unwrap();
+        let script = parse(src).unwrap();
+        let errors = check(&script, &registry);
+        errors.iter().map(ToString::to_string).collect()
+    }
+
+    const DECLS: &str = "component P { x = 0.0, n = 0 } component D {} event hit { amount = 1 }\n";
+
+    #[test]
+    fn valid_scripts_have_no_errors() {
+        for body in [
+        "rule r for P, Host without D { let a = P.x * 2.0 P.x = a + dt Host.hp -= 1 }",
+        "rule r for P { if has D and not (P.n % 2 == 0) { P.x = float(P.n) } }",
+        "rule r for P { if true { let a = 1 } else { let a = 2 } let a = 3 }",
+        "on hit for P { P.n += event.amount emit hit { amount = 2 } broadcast hit add D despawn }",
+        "on hit for P {} on hit for P {}",
+    ] {
+        assert_eq!(errors(&format!("{DECLS}{body}")), [""; 0], "{body}");
+    }
+    }
+
+    #[test]
+    fn invalid_scripts_report_messages() {
+        for (body, want) in [
+            (
+                "rule r for P { P.x = 1 }",
+                "2:22: expected Float, found Int; write 1.0",
+            ),
+            (
+                "rule r for P { P.x *= 2 }",
+                "2:23: expected Float, found Int; write 2.0",
+            ),
+            (
+                "rule r for P { P.x = P.n }",
+                "2:22: expected Float, found Int; use float(...)",
+            ),
+            (
+                "rule r for P { P.n = P.x }",
+                "2:22: expected Int, found Float; use int(...)",
+            ),
+            (
+                "rule r for P { P.x = P.x * P.n }",
+                "2:28: expected Float, found Int; use float(...)",
+            ),
+            (
+                "rule r for P { if P.n { } }",
+                "2:19: expected Bool, found Int",
+            ),
+            (
+                "rule r for P { P.y = 1 }",
+                "2:18: component 'P' has no field 'y'",
+            ),
+            (
+                "rule r for P { D.x = 1 }",
+                "2:16: 'D' is not in this rule's 'for' list",
+            ),
+            ("rule r for Nope { }", "2:12: unknown component 'Nope'"),
+            (
+                "rule r for P without P { }",
+                "2:22: 'P' is both required and excluded",
+            ),
+            ("rule r for P { emit nope }", "2:21: unknown event 'nope'"),
+            (
+                "rule r for P { emit hit { x = 1 } }",
+                "2:27: event 'hit' has no field 'x'",
+            ),
+            (
+                "rule r for P { emit hit { amount = 1, amount = 2 } }",
+                "2:39: duplicate field 'amount'",
+            ),
+            (
+                "rule r for P { P.n = event.amount }",
+                "2:22: 'event' is only available in 'on' rules",
+            ),
+            ("rule r for P { P.n = a }", "2:22: unknown name 'a'"),
+            (
+                "rule r for P { let a = 1 let a = 2 }",
+                "2:30: 'a' is already defined",
+            ),
+            (
+                "rule r for P { if true { let a = 1 } P.n = a }",
+                "2:44: unknown name 'a'",
+            ),
+            (
+                "rule r for P { } rule r for P { }",
+                "2:23: duplicate rule 'r'",
+            ),
+            ("component P { }", "2:11: duplicate component 'P'"),
+            ("component Host { }", "2:11: duplicate component 'Host'"),
+            ("component Q { a = 1, a = 2 }", "2:22: duplicate field 'a'"),
+            ("event hit { }", "2:7: duplicate event 'hit'"),
+        ] {
+            assert_eq!(errors(&format!("{DECLS}{body}")), [want], "{body}");
+        }
+    }
+
+    #[test]
+    fn all_errors_are_reported_in_order() {
+        let e = errors(&format!("{DECLS}rule r for P {{ P.x = 1 P.n = b + 1 }}"));
+        assert_eq!(
+            e,
+            [
+                "2:22: expected Float, found Int; write 1.0",
+                "2:30: unknown name 'b'"
+            ]
+        );
+    }
+}
