@@ -16,12 +16,16 @@ flowchart TD
     Host -->|"spawn, emit, step"| Core
     Script -->|"registers components,<br/>adds systems"| Core
     Core -->|"re-exports"| Derive
+    Client["MCP client,<br/>such as an AI assistant"] -->|"JSON messages"| Mcp["engine-mcp<br/>tools for one world"]
+    Mcp --> Script
+    Mcp --> Core
 ```
 
 | Crate | Responsibility |
 |---|---|
 | `engine-core` | The world and everything in it. It does not know that scripts exist. |
 | `engine-script` | Turns script text into systems that run on the core. |
+| `engine-mcp` | Lets AI assistants and other MCP clients inspect and control a world. See [Connecting AI assistants](mcp.md). |
 | `engine-derive` | Generates the `Reflect` code for Rust components. Use it through `engine-core`. |
 
 Three principles shape the design:
@@ -415,6 +419,8 @@ Run a schedule only with the world its scripts were compiled for.
 | `engine-script/src/code.rs`, `run.rs`, `fiber.rs` | Script execution |
 | `engine-script/src/near.rs` | Search by distance |
 | `engine-script/src/live.rs`, `file.rs` | Reloading scripts |
+| `engine-mcp/src/protocol.rs`, `tools.rs` | MCP messages, and what clients can do |
+| `engine-mcp/src/main.rs` | The `aegine-mcp` program |
 
 All paths are under `crates/`. Tests in each crate's `tests/` folder double as usage examples; `engine-script/tests/game.rs` runs complete scenarios.
 
@@ -432,4 +438,4 @@ cargo build -p engine-script --target wasm32-unknown-unknown
 - There is no index for conditions other than distance. A rule that uses `each` to compare every entity with every other one does work that grows with the square of their number; a typical rule exceeds `MAX_FRAME_STEPS` somewhere between 300 × 300 and 400 × 400 entities, and the entities with the highest ids are then skipped.
 - A script cannot refer to an entity it has just spawned. The new entity can refer back with `spawn { Bullet { owner = self } }`.
 - Fiber progress cannot be saved.
-- An MCP bridge for external tools is planned as the next phase.
+- The MCP program runs its own world and only moves time on request. It cannot attach to a running game.

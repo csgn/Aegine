@@ -91,12 +91,24 @@ loop {
 
 To try it, run `cargo run -p engine-script --example live` and edit [`live.script`](crates/engine-script/examples/live.script) meanwhile. The [architecture overview](docs/architecture.md#reloading-scripts) explains what an edit keeps and what it resets.
 
+## Let an AI assistant play
+
+`aegine-mcp` connects Claude Code and other MCP clients to a world. They can inspect it, change it, run frames and try out scripts:
+
+```sh
+cargo build --release -p engine-mcp
+claude mcp add aegine -- /path/to/Aegine/target/release/aegine-mcp /path/to/game.script
+```
+
+See [Connecting AI assistants](docs/mcp.md).
+
 ## Crates
 
 | Crate | Purpose |
 |---|---|
 | [`engine-core`](crates/engine-core) | Entities, components, events and the frame loop |
 | [`engine-script`](crates/engine-script) | The scripting language |
+| [`engine-mcp`](crates/engine-mcp) | Access to a world for AI assistants, over MCP |
 | [`engine-derive`](crates/engine-derive) | `#[derive(Reflect)]` for components written in Rust |
 | [`engine-bench`](crates/engine-bench) | Benchmarks |
 
@@ -121,6 +133,7 @@ To time the systems of your own game, call `Schedule::step_with` instead of `ste
 ## Documentation
 
 - [Architecture](docs/architecture.md): how the engine works, with diagrams and script examples
+- [Connecting AI assistants](docs/mcp.md): setup, tools and limits of the MCP program
 - [Changelog](CHANGELOG.md)
 - [To do](TODO.md): planned work and known problems
 - [Plans](docs/superpowers/plans): detailed language definition and design decisions (in Turkish)

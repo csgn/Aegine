@@ -6,7 +6,7 @@ Measurements come from [docs/benchmarks.md](docs/benchmarks.md) and from Callgri
 
 ## Features
 
-- [ ] **MCP bridge,** so that external tools can inspect and control a running world. Next planned phase.
+- [ ] **Let a game run in real time while an MCP client is connected,** with ways to pause and continue it. For now, time only passes with the tool `step`.
 - [ ] **Save and restore the progress of fibers,** so that a saved game continues where it was.
 - [ ] **Search by distance from any point,** such as the place of an event. For now, spawn an entity there.
 - [ ] **Remove a loaded script.** For now, load an empty one under the same name.
