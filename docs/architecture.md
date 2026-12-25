@@ -249,8 +249,8 @@ rule explode for Bomb, Position {
 
 `by` lists one to three `Float` fields that serve as coordinates. The distance is a straight line from the entity the rule runs for, so both entities need these fields, and an entity exactly at the limit is included.
 
-- **This is much faster than comparing distances in an `each`.** The first search of a rule in a frame sorts the matching entities into a tree by position. Every later one in that rule and frame looks at only a few of them.
-- **Targets are found where they were at that first search.** If the rule moves entities as it runs, the result does not depend on their order. Inside the block, `e.Position.x` is the current value.
+- **This is much faster than comparing distances in an `each`.** The first search of a rule in a frame sorts the matching entities into a tree by position. Later ones in that rule and frame, with the same `for`, `without` and `by`, look at only a few of them.
+- **Targets are found where they were before the rule ran in that frame,** even if it moves them. So the result does not depend on the order of the entities. The search itself starts where its own entity is now. Inside the block, `e.Position.x` is the current value.
 - **`each ... within` visits entities in id order,** not by distance, and includes the entity itself if it matches. `nearest` leaves it out. If two are equally near, the one with the lower id is found.
 - **A negative radius finds nothing,** and neither does a position that is infinite or not a number.
 - To search around another point, spawn an entity there and give it a rule.
@@ -340,8 +340,11 @@ These limits apply to scripts only. Going over one is reported as a runtime erro
 | `MAX_FRAME_COMMANDS` | 1,000,000 | Changes and events queued by one rule in one frame. Fields count, and long strings count as more |
 | `MAX_PENDING_EVENTS` | 10,000 | Events waiting for the next frame |
 | `MAX_ENTITIES` | 100,000 | Living entities, when a script spawns |
+| `MAX_PENDING_ENDS` | 100,000 | Entities that an `on end` rule keeps for the next frame. It does not run for the others |
 
 An `on end` rule that reaches `MAX_FRAME_STEPS`, `MAX_FRAME_COMMANDS` or `MAX_PENDING_EVENTS` handles the remaining entities in the next frame. Only the body that hit the limit on commands or events is lost. At `MAX_ENTITIES`, every body that tries to spawn fails and is lost.
+
+Searches by distance do not count towards `MAX_STEPS`, but they do towards `MAX_FRAME_STEPS`: four steps for each matching entity when the tree is built, and one for each place looked at and each entity that `each` finds.
 
 The limits are per rule, so many heavy rules together can still make a frame slow.
 
