@@ -1,0 +1,20 @@
+component Position { x = 0.0 }
+component Velocity { x = 0.0 }
+component Health { value = 100 }
+component Dead {}
+
+event hit { amount = 1 }
+event died {}
+
+rule movement for Position, Velocity without Dead {
+    Position.x += Velocity.x * dt
+}
+
+on hit for Health without Dead {
+    let left = Health.value - event.amount
+    Health.value = left
+    if left <= 0 {
+        emit died
+        add Dead
+    }
+}

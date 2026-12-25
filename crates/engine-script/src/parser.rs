@@ -56,6 +56,11 @@ const OPERATORS: [&[(&str, BinaryOp)]; 5] = [
 /// `not` binds looser than this level and tighter than the one before.
 const COMPARISON: usize = 2;
 
+/// Parses a whole script, stopping at the first error.
+pub(crate) fn parse(src: &str) -> Result<Script, Diagnostic> {
+    Parser::new(src)?.script()
+}
+
 struct Parser {
     tokens: Vec<Token>,
     at: usize,
@@ -286,6 +291,171 @@ impl Parser {
         };
         Ok((Expr { kind, pos }, 1))
     }
+
+    fn script(&mut self) -> Result<Script, Diagnostic> {
+        let mut script = Script {
+            components: Vec::new(),
+            events: Vec::new(),
+            rules: Vec::new(),
+        };
+        while *self.peek() != TokenKind::Eof {
+            let pos = self.pos();
+            if self.eat("component") {
+                script.components.push(self.declaration()?);
+            } else if self.eat("event") {
+                script.events.push(self.declaration()?);
+            } else if self.eat("rule") {
+                let name = self.name()?;
+                script.rules.push(self.rule(name, Trigger::Frame)?);
+            } else if self.eat("on") {
+                let event = self.name()?;
+                let text = format!("on {}", event.text);
+                let rule = self.rule(Name { text, pos }, Trigger::Event(event))?;
+                script.rules.push(rule);
+            } else {
+                return Err(self.unexpected("'component', 'event', 'rule' or 'on'"));
+            }
+        }
+        Ok(script)
+    }
+
+    fn declaration(&mut self) -> Result<Declaration, Diagnostic> {
+        let name = self.name()?;
+        let fields = self.fields(|p| p.literal().ok_or_else(|| p.unexpected("a literal")))?;
+        Ok(Declaration { name, fields })
+    }
+
+    /// `{ name = value, ... }` with an optional trailing comma.
+    fn fields<T>(
+        &mut self,
+        mut value: impl FnMut(&mut Self) -> Result<T, Diagnostic>,
+    ) -> Result<Vec<(Name, T)>, Diagnostic> {
+        self.expect("{")?;
+        let mut fields = Vec::new();
+        while !self.eat("}") {
+            let name = self.field_name()?;
+            self.expect("=")?;
+            fields.push((name, value(self)?));
+            if !self.eat(",") {
+                self.expect("}")?;
+                break;
+            }
+        }
+        Ok(fields)
+    }
+
+    fn rule(&mut self, name: Name, trigger: Trigger) -> Result<Rule, Diagnostic> {
+        self.expect("for")?;
+        let with = self.names()?;
+        let without = if self.eat("without") {
+            self.names()?
+        } else {
+            Vec::new()
+        };
+        let body = self.block()?;
+        Ok(Rule {
+            name,
+            trigger,
+            with,
+            without,
+            body,
+        })
+    }
+
+    fn names(&mut self) -> Result<Vec<Name>, Diagnostic> {
+        let mut names = vec![self.name()?];
+        while self.eat(",") {
+            names.push(self.name()?);
+        }
+        Ok(names)
+    }
+
+    fn block(&mut self) -> Result<Vec<Stmt>, Diagnostic> {
+        self.expect("{")?;
+        self.nested(|p| {
+            let mut body = Vec::new();
+            while matches!(p.peek(), TokenKind::Ident(_)) {
+                body.push(p.stmt()?);
+            }
+            p.expect("}")?;
+            Ok(body)
+        })
+    }
+
+    fn stmt(&mut self) -> Result<Stmt, Diagnostic> {
+        let pos = self.pos();
+        let kind = if self.eat("let") {
+            let name = self.name()?;
+            self.expect("=")?;
+            let value = self.expr()?;
+            StmtKind::Let { name, value }
+        } else if self.eat("if") {
+            let condition = self.expr()?;
+            let then = self.block()?;
+            let otherwise = if !self.eat("else") {
+                Vec::new()
+            } else if self.is("if") {
+                vec![self.nested(Self::stmt)?]
+            } else {
+                self.block()?
+            };
+            StmtKind::If {
+                condition,
+                then,
+                otherwise,
+            }
+        } else if self.is("emit") || self.is("broadcast") {
+            let broadcast = self.is("broadcast");
+            self.advance();
+            let event = self.name()?;
+            let fields = if self.is("{") {
+                self.fields(Self::expr)?
+            } else {
+                Vec::new()
+            };
+            StmtKind::Emit {
+                event,
+                fields,
+                broadcast,
+            }
+        } else if self.eat("add") {
+            StmtKind::Add(self.name()?)
+        } else if self.eat("remove") {
+            StmtKind::Remove(self.name()?)
+        } else if self.eat("despawn") {
+            StmtKind::Despawn
+        } else if self.is("event") {
+            return Err(Diagnostic::new(pos, "event fields are read-only"));
+        } else {
+            self.assignment()?
+        };
+        Ok(Stmt { kind, pos })
+    }
+
+    fn assignment(&mut self) -> Result<StmtKind, Diagnostic> {
+        let component = self.name()?;
+        self.expect(".")?;
+        let field = self.field_name()?;
+        let op = if self.eat("+=") {
+            Some(BinaryOp::Add)
+        } else if self.eat("-=") {
+            Some(BinaryOp::Sub)
+        } else if self.eat("*=") {
+            Some(BinaryOp::Mul)
+        } else if self.eat("/=") {
+            Some(BinaryOp::Div)
+        } else {
+            self.expect("=")?;
+            None
+        };
+        let value = self.expr()?;
+        Ok(StmtKind::Assign {
+            component,
+            field,
+            op,
+            value,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -368,5 +538,68 @@ mod tests {
             assert_eq!(e.message, "nesting is too deep");
         }
         assert!(parse_expr(&format!("1{}", " + 1".repeat(50))).is_ok());
+    }
+
+    const SAMPLE: &str = include_str!("../tests/sample.script");
+
+    #[test]
+    fn parses_the_language_sample() {
+        let s = parse(SAMPLE).unwrap();
+        assert_eq!(s.components.len(), 4);
+        assert_eq!(s.events.len(), 2);
+        assert_eq!(s.components[2].fields[0].1, Value::Int(100));
+        let names: Vec<_> = s.rules.iter().map(|r| r.name.text.as_str()).collect();
+        assert_eq!(names, ["movement", "on hit"]);
+        assert_eq!(s.rules[0].with.len(), 2);
+        assert_eq!(s.rules[0].without[0].text, "Dead");
+        assert_eq!(s.rules[1].body.len(), 3);
+    }
+
+    #[test]
+    fn else_if_nests_in_otherwise() {
+        let s = parse("rule r for A { if a { } else if b { despawn } else { remove A } }").unwrap();
+        let StmtKind::If { otherwise, .. } = &s.rules[0].body[0].kind else {
+            panic!()
+        };
+        let StmtKind::If {
+            then, otherwise, ..
+        } = &otherwise[0].kind
+        else {
+            panic!()
+        };
+        assert_eq!(then[0].kind, StmtKind::Despawn);
+        assert!(matches!(&otherwise[0].kind, StmtKind::Remove(n) if n.text == "A"));
+    }
+
+    #[test]
+    fn syntax_errors_report_position_and_expectation() {
+        for (src, want) in [
+            ("rule r { }", "1:8: expected 'for', found '{'"),
+            ("component if {}", "1:11: 'if' is a reserved word"),
+            ("component A { x = 1 + 2 }", "1:21: expected '}', found '+'"),
+            (
+                "on e for A { event.x = 1 }",
+                "1:14: event fields are read-only",
+            ),
+            ("rule r for A {", "1:15: expected '}', found end of file"),
+        ] {
+            assert_eq!(parse(src).unwrap_err().to_string(), want, "{src}");
+        }
+    }
+
+    #[test]
+    fn deep_blocks_are_rejected() {
+        let nested = format!(
+            "rule r for A {{ {} {}",
+            "if a {".repeat(100_000),
+            "}".repeat(100_001)
+        );
+        let chain = format!(
+            "rule r for A {{ if a {{}} {} }}",
+            "else if a {}".repeat(100_000)
+        );
+        for src in [nested, chain] {
+            assert_eq!(parse(&src).unwrap_err().message, "nesting is too deep");
+        }
     }
 }
