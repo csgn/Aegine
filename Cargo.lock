@@ -3,6 +3,14 @@
 version = 4
 
 [[package]]
+name = "arena"
+version = "0.1.0"
+dependencies = [
+ "engine-core",
+ "engine-script",
+]
+
+[[package]]
 name = "engine-bench"
 version = "0.1.0"
 dependencies = [

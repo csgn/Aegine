@@ -1,0 +1,12 @@
+[package]
+name = "arena"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+# The first one is the WebAssembly file of the page.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+engine-core = { path = "../../crates/engine-core" }
+engine-script = { path = "../../crates/engine-script" }
