@@ -15,7 +15,8 @@ use engine_core::{FieldDef, Schema, World};
 
 pub use diagnostic::{Diagnostic, Pos};
 pub use run::{
-    runtime_errors, Program, RuntimeError, RuntimeErrorKind, MAX_PENDING_EVENTS, MAX_STEPS,
+    runtime_errors, Program, RuntimeError, RuntimeErrorKind, MAX_ENTITIES, MAX_PENDING_EVENTS,
+    MAX_STEPS,
 };
 
 /// Compiles a script and registers its components in `world`. Components the

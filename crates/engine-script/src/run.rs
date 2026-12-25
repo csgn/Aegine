@@ -3,7 +3,8 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use engine_core::{
-    Commands, ComponentId, EcsError, Entity, Event, FieldType, Schedule, Schema, Value, World,
+    Commands, ComponentId, ComponentInit, EcsError, Entity, Event, FieldType, Schedule, Schema,
+    Value, World,
 };
 
 use crate::ast::*;
@@ -19,6 +20,9 @@ pub const MAX_PENDING_EVENTS: usize = 10_000;
 /// keeps loops that never wait from freezing the game.
 pub const MAX_STEPS: usize = 10_000;
 
+/// Scripts cannot spawn while this many entities are alive or about to be.
+pub const MAX_ENTITIES: usize = 100_000;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum RuntimeErrorKind {
     IntOverflow,
@@ -28,6 +32,8 @@ pub enum RuntimeErrorKind {
     BadEventArgs,
     /// `MAX_PENDING_EVENTS` was reached.
     TooManyEvents,
+    /// `MAX_ENTITIES` was reached.
+    TooManyEntities,
     /// The body took `MAX_STEPS` steps without a `wait`.
     TooManySteps,
     /// The world refused an access, for example because the component's
@@ -314,9 +320,17 @@ impl Body<'_> {
                     source: (!broadcast).then_some(self.entity),
                 });
             }
-            StmtKind::Add(name) => {
-                let id = component_id(self.world, name)?;
-                self.commands.add(self.entity, id);
+            StmtKind::Add(init) => {
+                let (component, fields) = self.init(init)?;
+                self.commands.add_with(self.entity, component, fields);
+            }
+            StmtKind::Spawn(components) => {
+                let components = components.iter().map(|init| self.init(init));
+                let components = components.collect::<Result<_, _>>()?;
+                if self.world.entity_count() + self.commands.pending_spawns() >= MAX_ENTITIES {
+                    return Err((stmt.pos, RuntimeErrorKind::TooManyEntities));
+                }
+                self.commands.spawn(components);
             }
             StmtKind::Remove(name) => {
                 let id = component_id(self.world, name)?;
@@ -325,6 +339,13 @@ impl Body<'_> {
             StmtKind::Despawn => self.commands.despawn(self.entity),
         }
         Ok(())
+    }
+
+    fn init(&self, init: &Init) -> Result<ComponentInit, Failure> {
+        let id = component_id(self.world, &init.component)?;
+        let fields = init.fields.iter();
+        let fields = fields.map(|(name, value)| Ok((name.text.clone(), self.eval(value)?)));
+        Ok((id, fields.collect::<Result<_, _>>()?))
     }
 
     fn field(&self, component: &Name, field: &Name) -> Result<Value, Failure> {

@@ -435,18 +435,22 @@ impl Parser {
             let broadcast = self.is("broadcast");
             self.advance();
             let event = self.name()?;
-            let fields = if self.is("{") {
-                self.fields(Self::expr)?
-            } else {
-                Vec::new()
-            };
+            let fields = self.optional_fields()?;
             StmtKind::Emit {
                 event,
                 fields,
                 broadcast,
             }
         } else if self.eat("add") {
-            StmtKind::Add(self.name()?)
+            StmtKind::Add(self.init()?)
+        } else if self.eat("spawn") {
+            self.expect("{")?;
+            let mut components = vec![self.init()?];
+            while self.eat(",") && !self.is("}") {
+                components.push(self.init()?);
+            }
+            self.expect("}")?;
+            StmtKind::Spawn(components)
         } else if self.eat("remove") {
             StmtKind::Remove(self.name()?)
         } else if self.eat("despawn") {
@@ -467,6 +471,21 @@ impl Parser {
             self.assignment()?
         };
         Ok(Stmt { kind, pos })
+    }
+
+    fn init(&mut self) -> Result<Init, Diagnostic> {
+        Ok(Init {
+            component: self.name()?,
+            fields: self.optional_fields()?,
+        })
+    }
+
+    fn optional_fields(&mut self) -> Result<Vec<(Name, Expr)>, Diagnostic> {
+        if self.is("{") {
+            self.fields(Self::expr)
+        } else {
+            Ok(Vec::new())
+        }
     }
 
     fn assignment(&mut self) -> Result<StmtKind, Diagnostic> {
@@ -625,6 +644,10 @@ mod tests {
             (
                 "rule r for A { A.x = 1\nevent e { }",
                 "2:1: expected '}', found 'event'",
+            ),
+            (
+                "rule r for A { spawn { } }",
+                "1:24: expected a name, found '}'",
             ),
             ("rule r for A {", "1:15: expected '}', found end of file"),
         ] {

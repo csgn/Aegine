@@ -78,7 +78,8 @@ pub(crate) enum StmtKind {
         fields: Vec<(Name, Expr)>,
         broadcast: bool,
     },
-    Add(Name),
+    Add(Init),
+    Spawn(Vec<Init>),
     Remove(Name),
     Despawn,
     Wait(Expr),
@@ -87,6 +88,13 @@ pub(crate) enum StmtKind {
         condition: Expr,
         body: Vec<Stmt>,
     },
+}
+
+/// A component to add and the fields that differ from its defaults.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct Init {
+    pub(crate) component: Name,
+    pub(crate) fields: Vec<(Name, Expr)>,
 }
 
 #[derive(Clone, PartialEq, Debug)]

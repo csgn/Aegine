@@ -173,20 +173,22 @@ impl<'a> Checker<'a> {
             }
             StmtKind::Emit { event, fields, .. } => {
                 let known = self.known_event(event);
+                self.assigned_fields(fields, |c, name| {
+                    known.then(|| c.event_field(event, name)).flatten()
+                });
+            }
+            StmtKind::Add(init) => self.init(init),
+            StmtKind::Spawn(components) => {
                 let mut seen = BTreeSet::new();
-                for (name, value) in fields {
+                for init in components {
+                    let name = &init.component;
                     if !seen.insert(&name.text) {
-                        self.error(name.pos, format!("duplicate field '{}'", name.text));
+                        self.error(name.pos, format!("duplicate component '{}'", name.text));
                     }
-                    let ty = if known {
-                        self.event_field(event, name)
-                    } else {
-                        None
-                    };
-                    self.expect(value, ty);
+                    self.init(init);
                 }
             }
-            StmtKind::Add(name) | StmtKind::Remove(name) => self.known_component(name),
+            StmtKind::Remove(name) => self.known_component(name),
             StmtKind::Despawn => {}
             StmtKind::Wait(seconds) => {
                 self.fiber_only(stmt.pos, "wait");
@@ -201,6 +203,27 @@ impl<'a> Checker<'a> {
                 self.expect(condition, Some(FieldType::Bool));
                 self.block(body);
             }
+        }
+    }
+
+    fn init(&mut self, init: &Init) {
+        self.known_component(&init.component);
+        self.assigned_fields(&init.fields, |c, name| c.field_type(&init.component, name));
+    }
+
+    /// Checks `{ name = value, ... }`; `ty` finds the type of a field.
+    fn assigned_fields(
+        &mut self,
+        fields: &[(Name, Expr)],
+        ty: impl Fn(&mut Self, &Name) -> Option<FieldType>,
+    ) {
+        let mut seen = BTreeSet::new();
+        for (name, value) in fields {
+            if !seen.insert(&name.text) {
+                self.error(name.pos, format!("duplicate field '{}'", name.text));
+            }
+            let ty = ty(self, name);
+            self.expect(value, ty);
         }
     }
 
@@ -227,10 +250,16 @@ impl<'a> Checker<'a> {
             self.error(component.pos, message);
             return None;
         }
+        self.field_type(component, field)
+    }
+
+    /// Reports a missing field. `None` without a report if the component is
+    /// unknown, which has been reported already.
+    fn field_type(&mut self, component: &Name, field: &Name) -> Option<FieldType> {
+        let name = component.text.as_str();
         let ty = if let Some(fields) = self.components.get(name) {
             fields.get(&field.text).copied()
         } else {
-            // An unknown component was reported at the `for` list.
             let schema = self.registry.schema(self.registry.id(name)?);
             let field = schema.fields.iter().find(|f| f.name == field.text);
             field.map(|f| f.default.ty())
@@ -559,6 +588,36 @@ mod tests {
             assert_eq!(errors(&format!("{DECLS}{body}")), [want], "{body}");
         }
         let valid = "fiber f for P without D { let a = 1.0 while P.n < 3 { wait a * 2.0 wait until has D } }";
+        assert_eq!(errors(&format!("{DECLS}{valid}")), [""; 0]);
+    }
+
+    #[test]
+    fn component_inits_are_checked() {
+        for (body, want) in [
+            (
+                "rule r for P { spawn { Nope } }",
+                "2:24: unknown component 'Nope'",
+            ),
+            (
+                "rule r for P { spawn { P, P } }",
+                "2:27: duplicate component 'P'",
+            ),
+            (
+                "rule r for P { spawn { P { y = 1 } } }",
+                "2:28: component 'P' has no field 'y'",
+            ),
+            (
+                "rule r for P { add P { x = 1 } }",
+                "2:28: expected Float, found Int; write 1.0",
+            ),
+            (
+                "rule r for P { add P { n = 1, n = 2 } }",
+                "2:31: duplicate field 'n'",
+            ),
+        ] {
+            assert_eq!(errors(&format!("{DECLS}{body}")), [want], "{body}");
+        }
+        let valid = "rule r for P { spawn { P { x = P.x }, D, } add Host { hp = P.n } add D }";
         assert_eq!(errors(&format!("{DECLS}{valid}")), [""; 0]);
     }
 }
