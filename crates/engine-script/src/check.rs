@@ -176,11 +176,16 @@ impl<'a> Checker<'a> {
                 self.block(then);
                 self.block(otherwise);
             }
-            StmtKind::Emit { event, fields, .. } => {
+            StmtKind::Emit {
+                event, fields, to, ..
+            } => {
                 let known = self.known_event(event);
                 self.assigned_fields(fields, |c, name| {
                     known.then(|| c.event_field(event, name)).flatten()
                 });
+                if let Some(to) = to {
+                    self.expect(to, Some(FieldType::Entity));
+                }
             }
             StmtKind::Add(init) => self.init(init),
             StmtKind::Spawn(components) => {
@@ -311,6 +316,7 @@ impl<'a> Checker<'a> {
         match &e.kind {
             ExprKind::Literal(v) => Some(v.ty()),
             ExprKind::Dt => Some(FieldType::Float),
+            ExprKind::SelfEntity => Some(FieldType::Entity),
             ExprKind::Local(name) => {
                 let local = self.locals.iter().find(|(n, _)| n == name);
                 if let Some(&(_, ty)) = local {
@@ -632,5 +638,35 @@ mod tests {
         }
         let valid = "rule r for P { spawn { P { x = P.x }, D, } add Host { hp = P.n } add D }";
         assert_eq!(errors(&format!("{DECLS}{valid}")), [""; 0]);
+    }
+
+    const REFS: &str =
+        "component P { x = 0.0, t = none } component D {} event hit { amount = 1, by = none }\n";
+
+    #[test]
+    fn entity_values_are_checked() {
+        for (body, want) in [
+            (
+                "rule r for P { P.t = 1 }",
+                "2:22: expected Entity, found Int",
+            ),
+            (
+                "rule r for P { P.x = self }",
+                "2:22: expected Float, found Entity",
+            ),
+            (
+                "rule r for P { if self < P.t { } }",
+                "2:19: expected a number, found Entity",
+            ),
+            (
+                "rule r for P { emit hit to 1 }",
+                "2:28: expected Entity, found Int",
+            ),
+        ] {
+            assert_eq!(errors(&format!("{REFS}{body}")), [want], "{body}");
+        }
+        let valid = "rule r for P { let me = self if P.t != none and P.t != me { P.t = none }
+        emit hit { by = self } to P.t emit hit to me spawn { P { t = self } } }";
+        assert_eq!(errors(&format!("{REFS}{valid}")), [""; 0]);
     }
 }

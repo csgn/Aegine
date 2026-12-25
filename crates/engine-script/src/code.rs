@@ -29,13 +29,15 @@ impl Op {
 
     /// How many steps the op counts as: one, plus its expressions.
     pub(crate) fn cost(&self) -> usize {
-        let fields = |fields: &[(Name, Expr)]| fields.iter().map(|(_, e)| e.cost()).sum();
+        let fields = |fields: &[(Name, Expr)]| fields.iter().map(|(_, e)| e.cost()).sum::<usize>();
         1 + match self {
             Op::JumpIfNot(e, _) | Op::Wait(e) | Op::WaitUntil(e) => e.cost(),
             Op::Jump(_) | Op::KeepLocals(_) => 0,
             Op::Do(stmt) => match &stmt.kind {
                 StmtKind::Let { value, .. } | StmtKind::Assign { value, .. } => value.cost(),
-                StmtKind::Emit { fields: f, .. } => fields(f),
+                StmtKind::Emit { fields: f, to, .. } => {
+                    fields(f) + to.as_ref().map_or(0, Expr::cost)
+                }
                 StmtKind::Add(init) => fields(&init.fields),
                 StmtKind::Spawn(components) => {
                     components.iter().map(|init| 1 + fields(&init.fields)).sum()

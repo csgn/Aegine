@@ -29,6 +29,8 @@ pub(crate) enum ExprKind {
     Literal(Value),
     Dt,
     Local(String),
+    /// The entity the body runs for.
+    SelfEntity,
     Field {
         component: Name,
         field: Name,
@@ -88,6 +90,8 @@ pub(crate) enum StmtKind {
         event: Name,
         fields: Vec<(Name, Expr)>,
         broadcast: bool,
+        /// The entity that receives it instead of the one the body runs for.
+        to: Option<Expr>,
     },
     Add(Init),
     Spawn(Vec<Init>),

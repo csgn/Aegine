@@ -8,7 +8,7 @@ use crate::lexer::{lex, Token, TokenKind};
 const MAX_DEPTH: usize = 64;
 
 /// Words that cannot name a component, event, rule or local.
-const RESERVED: [&str; 29] = [
+const RESERVED: [&str; 35] = [
     "component",
     "event",
     "rule",
@@ -38,6 +38,12 @@ const RESERVED: [&str; 29] = [
     "wait",
     "until",
     "while",
+    "none",
+    "self",
+    "with",
+    "as",
+    "each",
+    "to",
 ];
 
 /// Binary operators, from the loosest level to the tightest.
@@ -256,6 +262,7 @@ impl Parser {
             TokenKind::Str(s) => Value::Str(s.clone()),
             TokenKind::Ident(s) if s == "true" => Value::Bool(true),
             TokenKind::Ident(s) if s == "false" => Value::Bool(false),
+            TokenKind::Ident(s) if s == "none" => Value::Entity(None),
             _ => return None,
         };
         if negative {
@@ -285,6 +292,8 @@ impl Parser {
         }
         let kind = if self.eat("dt") {
             ExprKind::Dt
+        } else if self.eat("self") {
+            ExprKind::SelfEntity
         } else if self.eat("has") {
             ExprKind::Has(self.name()?)
         } else if self.eat("event") {
@@ -466,10 +475,16 @@ impl Parser {
             self.advance();
             let event = self.name()?;
             let fields = self.optional_fields()?;
+            let to = if !broadcast && self.eat("to") {
+                Some(self.expr()?)
+            } else {
+                None
+            };
             StmtKind::Emit {
                 event,
                 fields,
                 broadcast,
+                to,
             }
         } else if self.eat("add") {
             StmtKind::Add(self.init()?)
@@ -563,6 +578,7 @@ mod tests {
             ExprKind::Literal(Value::Int(v)) => v.to_string(),
             ExprKind::Literal(v) => format!("{v:?}"),
             ExprKind::Dt => "dt".into(),
+            ExprKind::SelfEntity => "self".into(),
             ExprKind::Local(name) => name.clone(),
             ExprKind::Field { component, field } => format!("{}.{}", component.text, field.text),
             ExprKind::EventField(field) => format!("event.{}", field.text),
@@ -682,6 +698,10 @@ mod tests {
             (
                 "behavior B { } { despawn }",
                 "1:18: expected '}', found 'despawn'",
+            ),
+            (
+                "rule r for A { broadcast e to self }",
+                "1:28: 'to' is a reserved word",
             ),
             ("rule r for A {", "1:15: expected '}', found end of file"),
         ] {

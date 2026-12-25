@@ -363,6 +363,7 @@ impl Body<'_> {
                 event,
                 fields,
                 broadcast,
+                to,
             } => {
                 let schema = &self.events[&event.text];
                 let mut args: Vec<Value> =
@@ -370,13 +371,22 @@ impl Body<'_> {
                 for (name, value) in fields {
                     args[field_index(schema, name)] = self.eval(value)?;
                 }
+                let source = match to {
+                    _ if *broadcast => None,
+                    None => Some(self.entity),
+                    Some(to) => match self.entity_value(to)? {
+                        // An event without a source would reach every entity.
+                        None => return Ok(()),
+                        target => target,
+                    },
+                };
                 if self.world.pending_events() >= MAX_PENDING_EVENTS {
                     return Err((stmt.pos, RuntimeErrorKind::TooManyEvents));
                 }
                 self.world.emit(Event {
                     name: event.text.clone(),
                     args,
-                    source: (!broadcast).then_some(self.entity),
+                    source,
                 });
             }
             StmtKind::Add(init) => {
@@ -438,11 +448,19 @@ impl Body<'_> {
         }
     }
 
+    fn entity_value(&self, e: &Expr) -> Result<Option<Entity>, Failure> {
+        match self.eval(e)? {
+            Value::Entity(v) => Ok(v),
+            _ => Err((e.pos, TYPE_MISMATCH)),
+        }
+    }
+
     fn eval(&self, e: &Expr) -> Result<Value, Failure> {
         let at = |kind| (e.pos, kind);
         Ok(match &e.kind {
             ExprKind::Literal(v) => v.clone(),
             ExprKind::Dt => Value::Float(self.dt),
+            ExprKind::SelfEntity => Value::Entity(Some(self.entity)),
             ExprKind::Local(name) => {
                 let local = self.frame.locals.iter().find(|(n, _)| n == name);
                 local.expect("checked by compile").1.clone()
