@@ -9,6 +9,10 @@ use engine_core::{
 use crate::ast::*;
 use crate::diagnostic::Pos;
 
+/// Scripts cannot emit while this many events await the next frame. It keeps
+/// handlers that emit their own event from exhausting memory.
+pub const MAX_PENDING_EVENTS: usize = 10_000;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum RuntimeErrorKind {
     IntOverflow,
@@ -16,6 +20,8 @@ pub enum RuntimeErrorKind {
     DivisionByZero,
     /// An event was emitted with arguments that do not match its declaration.
     BadEventArgs,
+    /// `MAX_PENDING_EVENTS` was reached.
+    TooManyEvents,
     /// The world refused an access, for example because the component's
     /// `Reflect` implementation did.
     Ecs(EcsError),
@@ -221,6 +227,9 @@ impl<'a> Body<'a> {
                     schema.fields.iter().map(|f| f.default.clone()).collect();
                 for (name, value) in fields {
                     args[field_index(schema, name)] = self.eval(value)?;
+                }
+                if self.world.pending_events() >= MAX_PENDING_EVENTS {
+                    return Err((stmt.pos, RuntimeErrorKind::TooManyEvents));
                 }
                 self.world.emit(Event {
                     name: event.text.clone(),

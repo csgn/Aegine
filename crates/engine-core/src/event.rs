@@ -25,6 +25,10 @@ impl Events {
         self.readable.iter().filter(|e| e.name == name).collect()
     }
 
+    pub(crate) fn pending(&self) -> usize {
+        self.pending.len()
+    }
+
     pub(crate) fn swap(&mut self) {
         self.readable.clear();
         std::mem::swap(&mut self.readable, &mut self.pending);

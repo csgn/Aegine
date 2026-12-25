@@ -10,7 +10,7 @@ mod run;
 use engine_core::{FieldDef, Schema, World};
 
 pub use diagnostic::{Diagnostic, Pos};
-pub use run::{runtime_errors, Program, RuntimeError, RuntimeErrorKind};
+pub use run::{runtime_errors, Program, RuntimeError, RuntimeErrorKind, MAX_PENDING_EVENTS};
 
 /// Compiles a script and registers its components in `world`. Components the
 /// script uses but does not declare must already be registered. On error the

@@ -2,7 +2,7 @@ mod common;
 
 use common::{id, load, spawn};
 use engine_core::{Entity, Event, Value};
-use engine_script::{runtime_errors, RuntimeErrorKind};
+use engine_script::{runtime_errors, RuntimeErrorKind, MAX_PENDING_EVENTS};
 
 const SRC: &str = "component H { hp = 10 } component Dead {}
     event hit { amount = 1, crit = false } event died {}
@@ -136,4 +136,25 @@ fn failing_emit_argument_sends_nothing() {
     w.swap_events();
     assert!(w.events("e").is_empty());
     assert_eq!(runtime_errors(&w)[0].kind, RuntimeErrorKind::DivisionByZero);
+}
+
+#[test]
+fn runaway_events_are_limited() {
+    let (mut w, mut s) = load(
+        "component A {} event e {}
+         on e for A { broadcast e broadcast e }",
+    );
+    for _ in 0..10 {
+        spawn(&mut w, &["A"]);
+    }
+    w.emit(Event {
+        name: "e".into(),
+        args: vec![],
+        source: None,
+    });
+    for _ in 0..5 {
+        s.step(&mut w, 0.1);
+        assert!(w.pending_events() <= MAX_PENDING_EVENTS);
+    }
+    assert_eq!(runtime_errors(&w)[0].kind, RuntimeErrorKind::TooManyEvents);
 }

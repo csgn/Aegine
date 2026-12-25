@@ -191,6 +191,11 @@ impl World {
         self.events.named(name)
     }
 
+    /// How many events were emitted since the last `swap_events`.
+    pub fn pending_events(&self) -> usize {
+        self.events.pending()
+    }
+
     /// Starts a new frame of events. `Schedule::step` calls this.
     pub fn swap_events(&mut self) {
         self.events.swap();
