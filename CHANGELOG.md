@@ -26,6 +26,7 @@ Notable changes to Aegine, newest first. The format follows [Keep a Changelog](h
 - `fiber`, `wait`, `wait until` and `while` for actions that take several frames.
 - `spawn`, and `add` with field values.
 - `behavior`, which groups a component with its rules.
+- `each ... by ... within` and `nearest`, which find entities by distance without looking at all of them. The sample game takes 0.5 ms per frame instead of 14 ms.
 - `none`, `self`, `with`, `each` and `emit ... to` for working with other entities.
 - `on end`, which runs when an entity stops matching, with its last values.
 - Scripts can be edited while the game runs: `ScriptFile` watches a file, and `load` takes source text from anywhere.
@@ -40,7 +41,7 @@ Notable changes to Aegine, newest first. The format follows [Keep a Changelog](h
 
 - Names in scripts are looked up once, when the script is compiled. Scripts that read many fields or use many locals run up to twice as fast.
 - Fibers that wait for a time no longer cost anything until they wake up.
-- `none`, `self`, `with`, `as`, `each`, `to` and `end` are now reserved words. Scripts that use them as names for components, events, rules or locals no longer compile.
+- `none`, `self`, `with`, `as`, `each`, `to`, `end`, `nearest`, `by` and `within` are now reserved words. Scripts that use them as names for components, events, rules or locals no longer compile.
 
 ### Fixed
 

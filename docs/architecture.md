@@ -2,7 +2,7 @@
 
 Aegine is a headless game engine core written in Rust. It stores game state, runs game rules in fixed steps, and lets you write those rules in a small scripting language. It has no renderer, audio, input or window code: a host program supplies those and calls the engine once per frame.
 
-This document explains how the parts fit together. For the exact language rules, see the [language definition](superpowers/plans/2026-12-25-engine-script-phase-2.md) and its additions for [fibers and behaviors](superpowers/plans/2026-12-25-engine-fibers-behaviors-phase-3.md), [entity references](superpowers/plans/2026-12-25-engine-entity-references.md) and the [lifecycle](superpowers/plans/2026-12-25-engine-lifecycle.md) (all in Turkish).
+This document explains how the parts fit together. For the exact language rules, see the [language definition](superpowers/plans/2026-12-25-engine-script-phase-2.md) and its additions for [fibers and behaviors](superpowers/plans/2026-12-25-engine-fibers-behaviors-phase-3.md), [entity references](superpowers/plans/2026-12-25-engine-entity-references.md), the [lifecycle](superpowers/plans/2026-12-25-engine-lifecycle.md) and [searching by distance](superpowers/plans/2026-12-25-engine-spatial-search.md) (all in Turkish).
 
 ## Overview
 
@@ -210,14 +210,50 @@ rule fire for Turret {
 | Construct | What it does |
 |---|---|
 | `each e for A { }` | Runs the block for every entity that matches, in id order |
+| `each e for A by A.x within r { }` | The same, but only for entities at most `r` away |
+| `nearest e for A by A.x { } else { }` | Runs the block for the nearest other entity, and the `else` block if there is none. `within r` limits the distance |
 | `with x as t for A { } else { }` | Runs the block if `x` is alive and matches, and otherwise the `else` block |
 | `emit hit to x` | Sends the event only to `x`. Nothing is sent if `x` is `none` |
 
 Inside the block, `t.Health.value` reads or writes a field of the other entity. Only components in the block's `for` list can be used, so the entity is certain to have them.
 
 - **A reference can outlive its entity.** It never moves on to a new entity in the same slot. `with` then takes the `else` path, so a dead target is not an error.
-- **`wait` is not allowed inside `with` or `each`,** because the other entity could die during the wait.
+- **`wait` is not allowed inside `with`, `each` or `nearest`,** because the other entity could die during the wait.
 - **Another entity's components cannot be added or removed.** Send it an event and let its own rule react.
+
+### Searching by distance
+
+```
+component Position { x = 0.0, y = 0.0 }
+component Enemy {}
+component Health { value = 3 }
+component Turret { target = none, range = 20.0 }
+component Bomb { radius = 5.0 }
+event hit { amount = 1 }
+
+rule aim for Turret, Position {
+    nearest e for Enemy, Position by Position.x, Position.y within Turret.range {
+        Turret.target = e
+    } else {
+        Turret.target = none
+    }
+}
+
+rule explode for Bomb, Position {
+    each e for Health, Position by Position.x, Position.y within Bomb.radius {
+        emit hit { amount = 2 } to e
+    }
+    despawn
+}
+```
+
+`by` lists one to three `Float` fields that serve as coordinates. The distance is a straight line from the entity the rule runs for, so both entities need these fields, and an entity exactly at the limit is included.
+
+- **This is much faster than comparing distances in an `each`.** The first search of a rule in a frame sorts the matching entities into a tree by position. Every later one in that rule and frame looks at only a few of them.
+- **Targets are found where they were at that first search.** If the rule moves entities as it runs, the result does not depend on their order. Inside the block, `e.Position.x` is the current value.
+- **`each ... within` visits entities in id order,** not by distance, and includes the entity itself if it matches. `nearest` leaves it out. If two are equally near, the one with the lower id is found.
+- **A negative radius finds nothing,** and neither does a position that is infinite or not a number.
+- To search around another point, spawn an entity there and give it a rule.
 
 ### From text to systems
 
@@ -372,6 +408,7 @@ Run a schedule only with the world its scripts were compiled for.
 | `engine-core/src/inspect.rs` | `World::dump` |
 | `engine-script/src/lexer.rs`, `parser.rs`, `check.rs` | Script front end |
 | `engine-script/src/code.rs`, `run.rs`, `fiber.rs` | Script execution |
+| `engine-script/src/near.rs` | Search by distance |
 | `engine-script/src/live.rs`, `file.rs` | Reloading scripts |
 
 All paths are under `crates/`. Tests in each crate's `tests/` folder double as usage examples; `engine-script/tests/game.rs` runs complete scenarios.
@@ -386,7 +423,8 @@ cargo build -p engine-script --target wasm32-unknown-unknown
 
 ## Not supported yet
 
-- There is no spatial index. A rule that uses `each` to compare every entity with every other one does work that grows with the square of their number; a typical rule exceeds `MAX_FRAME_STEPS` somewhere between 300 × 300 and 400 × 400 entities, and the entities with the highest ids are then skipped.
+- A search by distance starts at the entity the rule runs for, not at any other point.
+- There is no index for conditions other than distance. A rule that uses `each` to compare every entity with every other one does work that grows with the square of their number; a typical rule exceeds `MAX_FRAME_STEPS` somewhere between 300 × 300 and 400 × 400 entities, and the entities with the highest ids are then skipped.
 - A script cannot refer to an entity it has just spawned. The new entity can refer back with `spawn { Bullet { owner = self } }`.
 - Fiber progress cannot be saved.
 - An MCP bridge for external tools is planned as the next phase.

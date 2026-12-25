@@ -6,13 +6,13 @@ Measurements come from [docs/benchmarks.md](docs/benchmarks.md) and from Callgri
 
 ## Performance
 
-- [ ] **Add a spatial index.** Finding the nearest enemy takes about 90% of the `game` frame, because every turret looks at every enemy. This needs a language design first, for example a way to limit `each` to a distance.
 - [ ] **Make `World::dump` cheaper.** It uses 50 MiB and about 50 ms for 10,000 entities, and over half of the instructions are spent allocating and freeing memory. Do this before the MCP bridge, which will rely on it. Writing JSON directly to a stream would avoid building it in memory.
 
 ## Features
 
 - [ ] **MCP bridge,** so that external tools can inspect and control a running world. Next planned phase.
 - [ ] **Save and restore the progress of fibers,** so that a saved game continues where it was.
+- [ ] **Search by distance from any point,** such as the place of an event. For now, spawn an entity there.
 - [ ] **Remove a loaded script.** For now, load an empty one under the same name.
 - [ ] **Refer to an entity that was just spawned.** For now, only the new entity can refer to its spawner.
 
