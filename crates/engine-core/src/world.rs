@@ -81,12 +81,9 @@ impl World {
     }
 
     /// Adds `c` with its default values. Does nothing if `e` already has it.
-    /// An unregistered `c` is reported as `MissingComponent`.
     pub fn add(&mut self, e: Entity, c: ComponentId) -> Result<(), EcsError> {
         let at = self.locate(e)?;
-        if !self.registry.contains(c) {
-            return Err(EcsError::MissingComponent);
-        }
+        self.check_registered(c)?;
         let mut key = self.archetypes[at.archetype].key.clone();
         if let Err(i) = key.binary_search(&c) {
             key.insert(i, c);
@@ -97,6 +94,7 @@ impl World {
 
     pub fn remove(&mut self, e: Entity, c: ComponentId) -> Result<(), EcsError> {
         let at = self.locate(e)?;
+        self.check_registered(c)?;
         let mut key = self.archetypes[at.archetype].key.clone();
         let i = key
             .binary_search(&c)
@@ -113,6 +111,7 @@ impl World {
 
     pub fn get_field(&self, e: Entity, c: ComponentId, f: &str) -> Result<Value, EcsError> {
         let at = self.locate(e)?;
+        self.check_registered(c)?;
         self.archetypes[at.archetype]
             .column(c)
             .ok_or(EcsError::MissingComponent)?
@@ -128,6 +127,7 @@ impl World {
         v: Value,
     ) -> Result<(), EcsError> {
         let at = self.locate(e)?;
+        self.check_registered(c)?;
         self.archetypes[at.archetype]
             .column_mut(c)
             .ok_or(EcsError::MissingComponent)?
@@ -200,6 +200,14 @@ impl World {
     pub(crate) fn components_of(&self, e: Entity) -> &[ComponentId] {
         self.locate(e)
             .map_or(&[], |at| &self.archetypes[at.archetype].key)
+    }
+
+    fn check_registered(&self, c: ComponentId) -> Result<(), EcsError> {
+        if self.registry.contains(c) {
+            Ok(())
+        } else {
+            Err(EcsError::UnknownComponent)
+        }
     }
 
     fn locate(&self, e: Entity) -> Result<Location, EcsError> {

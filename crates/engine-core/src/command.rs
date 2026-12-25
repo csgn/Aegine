@@ -30,6 +30,9 @@ impl Commands {
 
     /// Applies and empties the queue. Commands whose target is gone by the time
     /// they run are ignored.
+    ///
+    /// Panics if a command on a live entity names an unregistered component:
+    /// that is a caller bug.
     pub fn apply(&mut self, w: &mut World) {
         for command in self.queue.drain(..) {
             let result = match command {
@@ -39,7 +42,7 @@ impl Commands {
             };
             match result {
                 Ok(()) | Err(EcsError::DeadEntity | EcsError::MissingComponent) => {}
-                Err(e) => unreachable!("structural change failed: {e}"),
+                Err(e) => panic!("invalid command: {e}"),
             }
         }
     }

@@ -51,7 +51,10 @@ pub trait Reflect: 'static {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum EcsError {
     DeadEntity,
+    /// The entity does not have the component.
     MissingComponent,
+    /// The id was not issued by this world's registry.
+    UnknownComponent,
     UnknownField,
     TypeMismatch,
     DuplicateComponent,
@@ -63,6 +66,7 @@ impl fmt::Display for EcsError {
         f.write_str(match self {
             EcsError::DeadEntity => "entity is dead",
             EcsError::MissingComponent => "entity does not have the component",
+            EcsError::UnknownComponent => "component id is not registered",
             EcsError::UnknownField => "component has no such field",
             EcsError::TypeMismatch => "value has the wrong type for the field",
             EcsError::DuplicateComponent => "component name is already registered",

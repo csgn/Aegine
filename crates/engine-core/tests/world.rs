@@ -120,7 +120,13 @@ fn unregistered_component_is_an_error_not_a_panic() {
     let (mut w, ..) = setup();
     let e = w.spawn();
     let unknown = ComponentId(99);
-    assert_eq!(w.add(e, unknown), Err(EcsError::MissingComponent));
-    assert_eq!(w.remove(e, unknown), Err(EcsError::MissingComponent));
+    let err = Err(EcsError::UnknownComponent);
+    assert_eq!(w.add(e, unknown), err);
+    assert_eq!(w.remove(e, unknown), err);
+    assert_eq!(w.set_field(e, unknown, "x", Value::Int(1)), err);
+    assert_eq!(
+        w.get_field(e, unknown, "x"),
+        Err(EcsError::UnknownComponent)
+    );
     assert!(!w.has(e, unknown));
 }

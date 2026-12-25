@@ -1,7 +1,7 @@
 mod common;
 
 use common::{Position, Velocity};
-use engine_core::{Commands, Event, Schedule, Value, World};
+use engine_core::{Commands, ComponentId, Event, Schedule, Value, World};
 
 #[test]
 fn commands_on_despawned_entity_are_ignored() {
@@ -98,4 +98,14 @@ fn step_swaps_events_then_applies_commands_after_each_system() {
         w.resource::<Vec<(usize, usize)>>().unwrap(),
         &[(1, 0), (1, 1)]
     );
+}
+
+#[test]
+#[should_panic(expected = "component id is not registered")]
+fn command_with_unregistered_component_is_not_hidden() {
+    let mut w = World::new();
+    let e = w.spawn();
+    let mut c = Commands::default();
+    c.add(e, ComponentId(99));
+    c.apply(&mut w);
 }
