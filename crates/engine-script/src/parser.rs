@@ -8,7 +8,7 @@ use crate::lexer::{lex, Token, TokenKind};
 const MAX_DEPTH: usize = 64;
 
 /// Words that cannot name a component, event, rule or local.
-const RESERVED: [&str; 39] = [
+const RESERVED: [&str; 40] = [
     "component",
     "event",
     "rule",
@@ -48,6 +48,7 @@ const RESERVED: [&str; 39] = [
     "nearest",
     "by",
     "within",
+    "sqrt",
 ];
 
 /// Binary operators, from the loosest level to the tightest.
@@ -283,14 +284,20 @@ impl Parser {
             self.expect(")")?;
             return Ok(inner);
         }
-        for (word, ty) in [("int", FieldType::Int), ("float", FieldType::Float)] {
+        type Function = fn(Box<Expr>) -> ExprKind;
+        let functions: [(&str, Function); 3] = [
+            ("int", |e| ExprKind::Convert(FieldType::Int, e)),
+            ("float", |e| ExprKind::Convert(FieldType::Float, e)),
+            ("sqrt", |e| ExprKind::Unary(UnaryOp::Sqrt, e)),
+        ];
+        for (word, function) in functions {
             if self.eat(word) {
                 self.expect("(")?;
                 let (inner, height) = self.measured_expr()?;
                 self.expect(")")?;
                 let height = height + 1;
                 self.check_depth(height)?;
-                let kind = ExprKind::Convert(ty, Box::new(inner));
+                let kind = function(Box::new(inner));
                 return Ok((Expr { kind, pos }, height));
             }
         }
@@ -706,6 +713,7 @@ mod tests {
             ExprKind::Convert(_, e) => format!("float({})", show(e)),
             ExprKind::Unary(UnaryOp::Neg, e) => format!("(neg {})", show(e)),
             ExprKind::Unary(UnaryOp::Not, e) => format!("(not {})", show(e)),
+            ExprKind::Unary(UnaryOp::Sqrt, e) => format!("sqrt({})", show(e)),
             ExprKind::Binary(op, l, r) => {
                 let op = OPERATORS.iter().flat_map(|l| l.iter()).find(|o| o.1 == *op);
                 format!("({} {} {})", show(l), op.unwrap().0, show(r))
@@ -730,6 +738,7 @@ mod tests {
             ("(a + b) * c", "((a + b) * c)"),
             ("not a == b and c or d", "(((not (a == b)) and c) or d)"),
             ("-a * -2", "((neg a) * -2)"),
+            ("-sqrt(a + b) * 2", "((neg sqrt((a + b))) * 2)"),
             ("a-1", "(a - 1)"),
             (
                 "has Dead or event.amount > int(P.x)",

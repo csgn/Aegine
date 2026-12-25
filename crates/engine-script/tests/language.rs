@@ -186,3 +186,42 @@ fn what_it_says_is_missing_is_missing() {
         .ok()
         .unwrap();
 }
+
+#[test]
+fn square_roots() {
+    let n = "component N { n = 0, x = 9.0 }";
+    for (condition, want) in [
+        ("sqrt(N.x) == 3.0", 1),
+        ("sqrt(N.x * 4.0 + 13.0) == 7.0", 1),
+        ("-sqrt(N.x) * 2.0 == -6.0", 1),
+        ("sqrt(-1.0) == sqrt(-1.0)", 0),
+        ("sqrt(0.0) == 0.0", 1),
+    ] {
+        let src = format!("{n} rule r for N {{ if {condition} {{ N.n = 1 }} }}");
+        assert_eq!(run(&src, &["N"], 1).0, Value::Int(want), "{condition}");
+    }
+    for (src, want) in [
+        (
+            "rule r for N { N.x = sqrt(9) }",
+            "expected Float, found Int; write 9.0",
+        ),
+        (
+            "rule r for N { N.x = sqrt(N.n) }",
+            "expected Float, found Int; use float(...)",
+        ),
+        (
+            "rule r for N { N.n = sqrt(N.x) }",
+            "expected Int, found Float; use int(...)",
+        ),
+        ("component sqrt {}", "'sqrt' is a reserved word"),
+        (
+            "rule r for N { N.x = sqrt 9.0 }",
+            "expected '(', found '9.0'",
+        ),
+    ] {
+        let errors = compile(&format!("{n} {src}"), &mut World::new())
+            .err()
+            .unwrap();
+        assert_eq!(errors[0].message, want, "{src}");
+    }
+}

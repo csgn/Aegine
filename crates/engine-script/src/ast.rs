@@ -43,6 +43,7 @@ pub(crate) enum ExprKind {
 pub(crate) enum UnaryOp {
     Neg,
     Not,
+    Sqrt,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum BinaryOp {

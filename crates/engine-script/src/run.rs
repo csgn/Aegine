@@ -747,6 +747,10 @@ impl Body<'_> {
                 _ => return Err(at(TYPE_MISMATCH)),
             },
             ExprKind::Unary(UnaryOp::Not, value) => Value::Bool(!self.condition(value)?),
+            ExprKind::Unary(UnaryOp::Sqrt, value) => match self.eval(value)? {
+                Value::Float(v) => Value::Float(v.sqrt()),
+                _ => return Err(at(TYPE_MISMATCH)),
+            },
             ExprKind::Unary(UnaryOp::Neg, value) => match self.eval(value)? {
                 Value::Int(v) => {
                     let negated = v.checked_neg();

@@ -513,6 +513,10 @@ impl<'a> Checker<'a> {
                 self.expect(value, Some(FieldType::Bool));
                 Some(FieldType::Bool)
             }
+            ExprKind::Unary(UnaryOp::Sqrt, value) => {
+                self.expect(value, Some(FieldType::Float));
+                Some(FieldType::Float)
+            }
             ExprKind::Unary(UnaryOp::Neg, value) => {
                 let ty = self.infer(value);
                 self.number(ty, value.pos)
