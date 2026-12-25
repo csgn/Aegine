@@ -2,7 +2,7 @@
 
 Aegine is a headless game engine core written in Rust. It stores game state, runs game rules in fixed steps, and lets you write those rules in a small scripting language. It has no renderer, audio, input or window code: a host program supplies those and calls the engine once per frame.
 
-This document explains how the parts fit together. For the exact language rules, see the [language definition](superpowers/plans/2026-12-25-engine-script-phase-2.md) and its [fiber and behavior additions](superpowers/plans/2026-12-25-engine-fibers-behaviors-phase-3.md) (both in Turkish).
+This document explains how the parts fit together. For the exact language rules, see the [language definition](superpowers/plans/2026-12-25-engine-script-phase-2.md) and its additions for [fibers and behaviors](superpowers/plans/2026-12-25-engine-fibers-behaviors-phase-3.md) and [entity references](superpowers/plans/2026-12-25-engine-entity-references.md) (all in Turkish).
 
 ## Overview
 
@@ -35,7 +35,7 @@ Three principles shape the design:
 | Concept | What it is |
 |---|---|
 | **Entity** | An id with no data of its own. It has an `index` and a `generation`. |
-| **Component** | A named set of fields attached to an entity, such as `Position { x }`. Fields are `Float`, `Int`, `Bool` or `Str`. |
+| **Component** | A named set of fields attached to an entity, such as `Position { x }`. Fields are `Float`, `Int`, `Bool`, `Str` or `Entity`. |
 | **World** | Holds all entities, components, resources and events. |
 | **Resource** | A single global value, looked up by its Rust type. |
 | **Event** | A message with a name, arguments and an optional source entity. |
@@ -132,6 +132,43 @@ behavior Regen { delay = 0.5, amount = 5 } for Health {
 | `on` | For each event with that name. An event with a source reaches only that entity; one without a source reaches every match |
 | `fiber` | Starts once when an entity begins to match, and can pause with `wait` |
 | `behavior` | Groups a component with its rules. `add Regen` attaches the behavior, `remove Regen` detaches it |
+
+### Working with other entities
+
+A rule runs for one entity. To reach another one, it needs a reference: a value of type `Entity`. `self` is the entity the rule runs for, and `none` refers to nothing.
+
+```
+component Position { x = 0.0 }
+component Enemy {}
+component Health { value = 3 }
+component Turret { target = none, range = 5.0 }
+event hit { amount = 1, by = none }
+
+rule aim for Turret, Position {
+    Turret.target = none
+    each e for Enemy, Position {
+        if e.Position.x - Position.x < Turret.range { Turret.target = e }
+    }
+}
+
+rule fire for Turret {
+    with Turret.target as t for Health {
+        if t.Health.value > 0 { emit hit { by = self } to t }
+    }
+}
+```
+
+| Construct | What it does |
+|---|---|
+| `each e for A { }` | Runs the block for every entity that matches, in id order |
+| `with x as t for A { } else { }` | Runs the block if `x` is alive and matches, and otherwise the `else` block |
+| `emit hit to x` | Sends the event only to `x`. Nothing is sent if `x` is `none` |
+
+Inside the block, `t.Health.value` reads or writes a field of the other entity. Only components in the block's `for` list can be used, so the access cannot fail.
+
+- **A reference can outlive its entity.** It never moves on to a new entity in the same slot. `with` then takes the `else` path, so a dead target is not an error.
+- **`wait` is not allowed inside `with` or `each`,** because the other entity could die during the wait.
+- **Another entity's components cannot be added or removed.** Send it an event and let its own rule react.
 
 ### From text to systems
 
@@ -265,6 +302,7 @@ cargo build -p engine-script --target wasm32-unknown-unknown
 
 ## Not supported yet
 
-- Scripts cannot refer to another entity, so targeting and collision responses need Rust code.
+- There is no spatial index. A rule that uses `each` to compare every entity with every other one does work that grows with the square of their number; a typical rule exceeds `MAX_FRAME_STEPS` somewhere between 300 × 300 and 400 × 400 entities, and the entities with the highest ids are then skipped.
+- A script cannot refer to an entity it has just spawned. The new entity can refer back with `spawn { Bullet { owner = self } }`.
 - Scripts cannot be reloaded while running, and fiber progress cannot be saved.
 - An MCP bridge for external tools is planned as the next phase.

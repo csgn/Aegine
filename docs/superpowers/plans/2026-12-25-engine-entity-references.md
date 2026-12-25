@@ -540,4 +540,4 @@ fn hitting_two_targets_at_once_is_safe() {
 ## Sonraki Faza Devredilenler
 
 - Faz 4 (MCP köprüsü): nesne değerleri dışarıya `dump` ile aynı biçimde (`{"id","gen"}`) verilir ve alınır.
-- Karar bekleyen: uzamsal dizin. `each` içinde `each` veya her nesne için `each`, yaklaşık 500 × 500 nesnede `MAX_FRAME_STEPS` sınırına yaklaşır.
+- Karar bekleyen: uzamsal dizin. `each` içinde `each` veya her nesne için `each`, ölçüme göre 300 × 300 ile 400 × 400 nesne arasında `MAX_FRAME_STEPS` sınırını aşar (güdümlü mermi örneği).
