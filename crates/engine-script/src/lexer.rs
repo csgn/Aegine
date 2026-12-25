@@ -26,7 +26,8 @@ const SYMBOLS: [&str; 22] = [
 /// Splits `src` into tokens. The last token is always `Eof`.
 pub(crate) fn lex(src: &str) -> Result<Vec<Token>, Diagnostic> {
     let mut lexer = Lexer {
-        rest: src,
+        // Some editors start files with an invisible byte order mark.
+        rest: src.strip_prefix('\u{feff}').unwrap_or(src),
         pos: Pos { line: 1, column: 1 },
     };
     let mut tokens = Vec::new();
@@ -193,6 +194,13 @@ mod tests {
         assert_eq!(t[0].kind, TokenKind::Ident("Sağlık".into()));
         assert_eq!(t[1].pos, Pos { line: 1, column: 8 });
         assert_eq!(t[2].pos, Pos { line: 2, column: 3 });
+    }
+
+    #[test]
+    fn leading_byte_order_mark_is_skipped() {
+        let t = lex("\u{feff}a").unwrap();
+        assert_eq!(t[0].kind, TokenKind::Ident("a".into()));
+        assert_eq!(t[0].pos, Pos { line: 1, column: 1 });
     }
 
     #[test]

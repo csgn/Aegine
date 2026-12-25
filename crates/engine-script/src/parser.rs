@@ -382,12 +382,22 @@ impl Parser {
         self.expect("{")?;
         self.nested(|p| {
             let mut body = Vec::new();
-            while matches!(p.peek(), TokenKind::Ident(_)) {
+            while matches!(p.peek(), TokenKind::Ident(_)) && !p.at_item() {
                 body.push(p.stmt()?);
             }
             p.expect("}")?;
             Ok(body)
         })
+    }
+
+    /// Whether a top-level item starts here. Inside a block that means its `}`
+    /// is missing.
+    fn at_item(&self) -> bool {
+        let next = self.tokens.get(self.at + 1).map(|t| &t.kind);
+        self.is("component")
+            || self.is("rule")
+            || self.is("on")
+            || self.is("event") && next != Some(&TokenKind::Symbol("."))
     }
 
     fn stmt(&mut self) -> Result<Stmt, Diagnostic> {
@@ -588,6 +598,14 @@ mod tests {
             (
                 "on e for A { event.x = 1 }",
                 "1:14: event fields are read-only",
+            ),
+            (
+                "rule r for A { A.x = 1\nrule s for A { }",
+                "2:1: expected '}', found 'rule'",
+            ),
+            (
+                "rule r for A { A.x = 1\nevent e { }",
+                "2:1: expected '}', found 'event'",
             ),
             ("rule r for A {", "1:15: expected '}', found end of file"),
         ] {
