@@ -28,6 +28,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "engine-mcp"
+version = "0.1.0"
+dependencies = [
+ "engine-core",
+ "engine-script",
+ "serde_json",
+]
+
+[[package]]
 name = "engine-script"
 version = "0.1.0"
 dependencies = [
