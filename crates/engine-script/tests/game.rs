@@ -88,6 +88,44 @@ fn a_dead_turret_stops_shooting() {
     assert_eq!(ammo, Ok(Value::Int(2)));
 }
 
+#[test]
+fn homing_scenario() {
+    let run = || {
+        let (mut w, mut s) = load(include_str!("homing.script"));
+        let mut place = |x, components: &[&str]| {
+            let e = spawn(&mut w, components);
+            let position = id(&w, "Position");
+            w.set_field(e, position, "x", Value::Float(x)).unwrap();
+            e
+        };
+        let shooter = place(0.0, &["Position", "Health"]);
+        let near = place(3.0, &["Position", "Enemy", "Health"]);
+        let far = place(-8.0, &["Position", "Enemy", "Health"]);
+        let bullet = place(0.0, &["Position", "Bullet", "Homing"]);
+        let health = id(&w, "Health");
+        for e in [near, far] {
+            w.set_field(e, health, "value", Value::Int(1)).unwrap();
+        }
+        let owner = Value::Entity(Some(shooter));
+        w.set_field(bullet, id(&w, "Bullet"), "owner", owner)
+            .unwrap();
+        let mut dumps = Vec::new();
+        for frame in 1..=60 {
+            s.step(&mut w, DT);
+            if frame % 10 == 0 {
+                dumps.push(w.dump());
+            }
+        }
+        assert_eq!(w.query(&[id(&w, "Dead")], &[]), [near]);
+        assert!(!w.is_alive(bullet));
+        assert_eq!(w.get_field(shooter, health, "value"), Ok(Value::Int(3)));
+        assert_eq!(w.get_field(far, health, "value"), Ok(Value::Int(1)));
+        assert!(runtime_errors(&w).is_empty());
+        dumps
+    };
+    assert_eq!(run(), run());
+}
+
 /// A fixed-seed generator, so failures repeat.
 struct Lcg(u64);
 
@@ -104,16 +142,17 @@ impl Lcg {
 #[test]
 fn token_soup_never_panics() {
     #[rustfmt::skip]
-    const WORDS: [&str; 63] = [
+    const WORDS: [&str; 69] = [
         "component", "event", "rule", "on", "for", "without", "let", "if", "else", "emit",
         "broadcast", "add", "remove", "despawn", "has", "dt", "int", "float", "and", "or",
         "not", "true", "false", "A", "B", "e", "n", "x", "a", "0", "1", "9223372036854775807",
         "0.5", "\"s\"", "{", "}", "(", ")", ",", ".", "=", "+=", "-=", "*=", "/=", "==", "!=",
         "<", "<=", ">", ">=", "+", "-", "*", "/", "%", "//\n",
         "fiber", "behavior", "spawn", "wait", "until", "while",
+        "none", "self", "with", "as", "each", "to",
     ];
     // Whole statements make it likely that some scripts get past the checker.
-    const STATEMENTS: [&str; 13] = [
+    const STATEMENTS: [&str; 17] = [
         "A.n = A.n / A.n",
         "A.n *= 9223372036854775807",
         "A.x -= float(A.n) % dt",
@@ -127,6 +166,10 @@ fn token_soup_never_panics() {
         "spawn { A { n = A.n } }",
         "add A { x = A.x }",
         "spawn { A, B }",
+        "A.t = self",
+        "emit e { by = A.t } to A.t",
+        "with A.t as u for A { u.A.n -= 1 } else { A.t = self }",
+        "each v for A without B { v.A.t = self A.t = v }",
     ];
     const FIBER_STATEMENTS: [&str; 7] = [
         "wait 0.0",
@@ -151,7 +194,8 @@ fn token_soup_never_panics() {
             1 => {
                 let (a, b) = (soup(&STATEMENTS, 4), soup(&WORDS, 4));
                 format!(
-                    "component A {{ n = 1, x = 1.0 }} component B {{}} event e {{ n = 0 }}
+                    "component A {{ n = 1, x = 1.0, t = none }} component B {{}}
+                     event e {{ n = 0, by = none }}
                      rule r for A {{ {a} {b} }}"
                 )
             }
@@ -159,7 +203,8 @@ fn token_soup_never_panics() {
                 let (a, b) = (soup(&STATEMENTS, 6), soup(&STATEMENTS, 3));
                 let (f, g) = (soup(&FIBER_STATEMENTS, 5), soup(&FIBER_STATEMENTS, 5));
                 format!(
-                    "component A {{ n = 1, x = 1.0 }} component B {{}} event e {{ n = 0 }}
+                    "component A {{ n = 1, x = 1.0, t = none }} component B {{}}
+                     event e {{ n = 0, by = none }}
                      rule r for A {{ {a} }} on e for A without B {{ {b} A.n = event.n }}
                      fiber f for A {{ {f} }}
                      behavior C {{ n = 1 }} for A {{ rule q {{ {b} C.n += 1 }} fiber g {{ {g} }} }}"
@@ -204,7 +249,14 @@ fn deepest_scripts_fit_a_small_stack() {
         };
         let blocks = |n| format!("{}{}", "if true { ".repeat(n), "}".repeat(n));
         let loops = |n| format!("{}wait 1.0{}", "while true { ".repeat(n), "}".repeat(n));
-        let shapes: [&dyn Fn(usize) -> String; 5] = [&parens, &mixed, &casts, &blocks, &loops];
+        let numbered = |n, open: &dyn Fn(usize) -> String| {
+            let opens: String = (0..n).map(open).collect();
+            opens + &"}".repeat(n)
+        };
+        let withs = |n| numbered(n, &|i| format!("with self as t{i} for A {{ "));
+        let eaches = |n| numbered(n, &|i| format!("each t{i} for A {{ "));
+        let shapes: [&dyn Fn(usize) -> String; 7] =
+            [&parens, &mixed, &casts, &blocks, &loops, &withs, &eaches];
         for shape in shapes {
             let mut deepest = 0;
             for depth in [30, 40, 50, 60, 5_000] {

@@ -1,0 +1,43 @@
+component Position { x = 0.0 }
+component Enemy {}
+component Health { value = 3 }
+component Dead {}
+component Bullet { owner = none, damage = 1 }
+event hit { amount = 1, by = none }
+
+behavior Homing { target = none, best = 0.0, speed = 5.0 } for Position {
+    rule pick {
+        Homing.target = none
+        each e for Position, Enemy without Dead {
+            let d = e.Position.x - Position.x
+            if Homing.target == none or d * d < Homing.best {
+                Homing.target = e
+                Homing.best = d * d
+            }
+        }
+    }
+    rule steer {
+        with Homing.target as t for Position {
+            if t.Position.x > Position.x {
+                Position.x += Homing.speed * dt
+            } else {
+                Position.x -= Homing.speed * dt
+            }
+        }
+    }
+}
+
+rule collide for Bullet, Position {
+    each e for Position, Health without Dead {
+        let d = e.Position.x - Position.x
+        if e != Bullet.owner and d * d < 0.25 {
+            emit hit { amount = Bullet.damage, by = Bullet.owner } to e
+            despawn
+        }
+    }
+}
+
+on hit for Health without Dead {
+    Health.value -= event.amount
+    if Health.value <= 0 { add Dead }
+}
