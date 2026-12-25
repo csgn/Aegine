@@ -19,14 +19,14 @@ pub fn report(measurements: &[Measurement]) -> String {
         out += "\n**This is a debug build. Its times mean nothing.**\n";
     }
     out += "
-Times depend on the machine and vary between runs, so compare only reports from the same machine. \
+Times depend on the machine, so compare only reports from the same one. On a shared or cloud machine, even two runs of the same code can differ by a factor of two. \
 Allocation figures hardly vary.
 
 - **Median, p95, max:** time of one frame, or of one call for `core/dump` and `script/compile`.
 - **Budget:** share of a 60 Hz frame (16.67 ms) that the median uses.
 - **Allocations, Allocated:** per frame or call, including memory freed again.
 - **Peak:** the most memory in use at once.
-- **Growth:** change in used memory per frame or call. A steady value above zero means a leak.
+- **Growth:** change in used memory per frame or call. Growth that goes on over thousands of frames means a leak; a small value here can also mean that buffers are still filling.
 
 ## Results
 
