@@ -38,13 +38,14 @@ To only let the client look at the world, put `--read-only` before the scripts.
 
 With `--read-only`, only the first four exist.
 
-You can ask, for example: "Spawn an enemy with 50 health, hit it twice and tell me when it dies." The assistant then makes calls like these:
+You can ask, for example: "Spawn an enemy with 50 health, hit it twice and tell me how much health it has left." The assistant then makes calls like these:
 
 ```text
 describe     {}
 spawn        {"components": {"Enemy": {}, "Health": {"value": 50}}}
              → {"entity": {"gen": 0, "id": 0}}
-emit         {"event": "hit", "fields": {"amount": 30}, "to": {"id": 0, "gen": 0}}
+emit         {"event": "hit", "fields": {"amount": 20}, "to": {"id": 0, "gen": 0}}
+emit         {"event": "hit", "fields": {"amount": 20}, "to": {"id": 0, "gen": 0}}
 step         {"frames": 1}
 query        {"with": ["Enemy"]}
 ```
@@ -52,9 +53,9 @@ query        {"with": ["Enemy"]}
 ## Good to know
 
 - **Time stands still between calls.** Only `step` runs frames. The same calls therefore give the same result every time.
-- **Saved script files take effect with the next call.** If a file has errors, the previous version keeps running and `errors` tells why. `load_script` changes only the running version, not the file.
-- **A failed call changes nothing in the world.**
-- **Answers are limited to 256 KiB.** `query` returns 50 entities unless told otherwise, and at most 1,000.
+- **Saved script files take effect with the next call.** If a file has errors, the previous version keeps running and `errors` tells why. A file that you empty takes effect after a second. `load_script` changes only the running version, not the file.
+- **A failed call changes nothing in the world.** The next entity can get another id, though.
+- **Answers are limited to 256 KiB.** `query` returns 50 entities unless told otherwise, and at most 1,000. `describe` leaves out the fields if there are too many components. An entity that is too large by itself cannot be shown.
 - **`step` stops after about 5 seconds** and reports how many frames ran. It cannot interrupt a frame, so a very slow one takes longer.
 
 ## Security
@@ -79,7 +80,7 @@ fn main() -> std::io::Result<()> {
 }
 ```
 
-Print nothing else to stdout, because the client reads it.
+Print nothing else to stdout, because the client reads it. A `Reflect` implementation of your own must return an error for a value it does not accept, and never panic, because the values come from the client.
 
 `serve` waits for messages, so time passes only with `step`. For a game that runs on its own, receive the messages in another thread and pass each one to `Server::handle` between two frames. It returns the line to answer with.
 
