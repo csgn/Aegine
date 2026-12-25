@@ -182,6 +182,9 @@ impl World {
     /// `register_dynamic`. Entities keep the values of fields whose name and
     /// type stay the same, except that a value equal to the old default becomes
     /// the new default. Field indices can change.
+    ///
+    /// Do not use this for components that scripts use, because the scripts would
+    /// access the wrong fields. Edit the declaration and load the script again.
     pub fn redefine(&mut self, c: ComponentId, fields: Vec<FieldDef>) -> Result<(), EcsError> {
         self.registry.redefine(c, fields)?;
         let fields = &self.registry.schema(c).fields;
@@ -257,9 +260,10 @@ impl World {
         self.events.pending()
     }
 
-    /// The events emitted since the last `swap_events`.
-    pub fn pending_events_mut(&mut self) -> &mut [Event] {
-        self.events.pending_mut()
+    /// Visits the events emitted since the last `swap_events`, and drops those
+    /// for which `keep` returns false.
+    pub fn retain_pending_events(&mut self, keep: impl FnMut(&mut Event) -> bool) {
+        self.events.retain_pending(keep);
     }
 
     /// Starts a new frame of events. `Schedule::step` calls this.

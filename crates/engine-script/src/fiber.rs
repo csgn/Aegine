@@ -8,8 +8,13 @@ use crate::run::{Body, Failure, Frame, Outcome, RuleSystem, Usage};
 /// One fiber's progress for every entity that matches its filter.
 #[derive(Default)]
 pub(crate) struct Fibers {
-    /// `None` once the body has finished or failed.
-    states: BTreeMap<Entity, Option<Paused>>,
+    states: BTreeMap<Entity, State>,
+}
+
+enum State {
+    Paused(Paused),
+    Finished,
+    Failed,
 }
 
 #[derive(Default)]
@@ -39,6 +44,10 @@ fn tolerance(total: f64) -> f64 {
 }
 
 impl Fibers {
+    pub(crate) fn restart_failed(&mut self) {
+        self.states.retain(|_, s| !matches!(s, State::Failed));
+    }
+
     /// Runs one frame. `matching` is sorted. Fails only if the rule must stop
     /// for this frame. Then time still passes for the remaining fibers, but
     /// none of them continues.
@@ -57,8 +66,8 @@ impl Fibers {
             let state = self
                 .states
                 .entry(entity)
-                .or_insert_with(|| Some(Paused::default()));
-            let Some(paused) = state else {
+                .or_insert_with(|| State::Paused(Paused::default()));
+            let State::Paused(paused) = state else {
                 continue;
             };
             if let Wait::Seconds { left, .. } = &mut paused.wait {
@@ -81,9 +90,9 @@ impl Fibers {
             };
             match advance(&mut body, &mut paused.wait, system) {
                 Ok(true) => {}
-                Ok(false) => *state = None,
+                Ok(false) => *state = State::Finished,
                 Err(failure) => {
-                    *state = None;
+                    *state = State::Failed;
                     system.report(world, failure, Some(entity));
                 }
             }

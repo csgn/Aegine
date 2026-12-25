@@ -14,6 +14,8 @@ pub struct ScriptFile {
     read: Option<Version>,
     /// The version at the last poll.
     seen: Option<Version>,
+    /// Why the last poll could not read the file.
+    failed: Option<io::ErrorKind>,
 }
 
 /// Tells versions of a file apart without reading it: when it was modified, and
@@ -27,6 +29,7 @@ impl ScriptFile {
             path: path.as_ref().to_owned(),
             read: None,
             seen: None,
+            failed: None,
         }
     }
 
@@ -35,23 +38,46 @@ impl ScriptFile {
     ///
     /// The first call loads the file at once. Later changes load when the file
     /// stays the same for one more call, because an editor may write it in
-    /// several steps. While the file is missing, the loaded script keeps running.
+    /// several steps. A file that became empty must stay so for a second. While
+    /// the file is missing, the loaded script keeps running.
+    ///
+    /// Changes are noticed by the time of the last change and the size. Each
+    /// problem is reported once.
     pub fn poll(&mut self, world: &mut World, schedule: &mut Schedule) -> Result<bool, FileError> {
-        let version = match self.version() {
-            Err(e) if e.kind() == io::ErrorKind::NotFound && self.read.is_some() => {
-                return Ok(false);
+        let src = match self.changed() {
+            Ok(src) => {
+                self.failed = None;
+                src
             }
-            version => Some(version?),
+            Err(e) => {
+                let kind = e.kind();
+                let missing = kind == io::ErrorKind::NotFound && self.read.is_some();
+                if missing || self.failed.replace(kind) == Some(kind) {
+                    return Ok(false);
+                }
+                return Err(FileError::Io(e));
+            }
         };
-        let settled = self.seen == version || self.read.is_none();
-        self.seen = version;
-        if !settled || self.read == version {
-            return Ok(false);
-        }
-        let src = std::fs::read_to_string(&self.path)?;
-        self.read = version;
+        let Some(src) = src else { return Ok(false) };
         load(&self.path.to_string_lossy(), &src, world, schedule).map_err(FileError::Script)?;
         Ok(true)
+    }
+
+    /// Reads the file if there is a new version.
+    fn changed(&mut self) -> io::Result<Option<String>> {
+        let version = self.version()?;
+        let settled = self.read.is_none() || self.seen == Some(version) && !just_emptied(version);
+        self.seen = Some(version);
+        if !settled || self.read == Some(version) {
+            return Ok(None);
+        }
+        let src = std::fs::read(&self.path)?;
+        // Before the text is checked, so that it is not read again.
+        self.read = Some(version);
+        self.failed = None;
+        let src = String::from_utf8(src);
+        let invalid = |_| io::Error::new(io::ErrorKind::InvalidData, "the file is not UTF-8");
+        src.map(Some).map_err(invalid)
     }
 
     fn version(&self) -> io::Result<Version> {
@@ -60,8 +86,13 @@ impl ScriptFile {
     }
 }
 
-/// Why `ScriptFile::poll` failed. A version of the file with errors in the script
-/// is reported once.
+/// Many editors empty a file before they write it.
+fn just_emptied((modified, size): Version) -> bool {
+    // An error means that the time is in the future, so it tells nothing.
+    size == 0 && modified.elapsed().is_ok_and(|age| age.as_secs() < 1)
+}
+
+/// Why `ScriptFile::poll` failed.
 #[derive(Debug)]
 pub enum FileError {
     Io(io::Error),

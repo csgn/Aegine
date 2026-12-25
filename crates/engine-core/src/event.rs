@@ -29,8 +29,8 @@ impl Events {
         self.pending.len()
     }
 
-    pub(crate) fn pending_mut(&mut self) -> &mut [Event] {
-        &mut self.pending
+    pub(crate) fn retain_pending(&mut self, keep: impl FnMut(&mut Event) -> bool) {
+        self.pending.retain_mut(keep);
     }
 
     pub(crate) fn swap(&mut self) {

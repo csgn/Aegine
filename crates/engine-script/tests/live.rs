@@ -183,10 +183,108 @@ fn a_broken_script_does_not_block_the_others() {
 }
 
 #[test]
-fn a_script_that_never_loaded_is_forgotten() {
-    let mut g = Game::new(&[("a", "component A {}")]);
-    assert_eq!(g.load("b", "rule b for Nope {}").len(), 1);
+fn a_new_script_waits_for_what_it_needs() {
+    let mut g = Game::new(&[]);
+    let src = "component A { n = 0 } rule a for A { A.n += 1 }";
+    assert_eq!(g.load("a", "component A { n = 0 ").len(), 1);
+    let unknown = "b:1:12: unknown component 'A'";
+    assert_eq!(g.load("b", "rule b for A { A.n *= 2 }"), [unknown]);
+    // It does not hold others back.
+    assert_eq!(g.load("c", "component C {} rule c for C { }"), [""; 0]);
+    assert_eq!(g.names(), ["c"]);
+    assert_eq!(g.load("a", src), [""; 0]);
+    // As if nothing had been wrong.
+    assert_eq!(g.names(), ["a", "b", "c"]);
+}
+
+#[test]
+fn code_can_move_to_a_new_script() {
+    let src = "component A { n = 0 } rule r for A { A.n += 1 }";
+    let mut g = Game::new(&[("a", src)]);
+    let e = spawn(&mut g.w, &["A"]);
+    assert_eq!(g.load("b", src).len(), 1);
+    assert_eq!(g.load("a", ""), [""; 0]);
+    g.steps(1);
+    assert_eq!(g.get(e, "A.n"), Value::Int(1));
+}
+
+#[test]
+fn errors_describe_the_latest_versions() {
+    let b = "rule b for A { A.n += 1 }";
+    let mut g = Game::new(&[("a", "component A { n = 0 }"), ("b", b)]);
+    let renamed = "component A { count = 0 }";
+    assert_eq!(g.load("a", renamed).len(), 1);
+    let want = "b:1:27: expected Int, found Float; use int(...)";
+    assert_eq!(g.load("b", "rule b for A { A.count += 1.5 }"), [want]);
+    // Not the error in the version of `b` that still runs.
+    assert_eq!(g.load("a", renamed), [want]);
+    // What `b` waits for may be wrong itself.
+    assert_eq!(g.load("b", b), [""; 0]);
+}
+
+#[test]
+fn a_change_across_scripts_ignores_a_broken_one() {
+    let b = |field| format!("rule b for A {{ A.{field} += 1 }}");
+    let mut g = Game::new(&[
+        ("x", "component X {}"),
+        ("a", "component A { n = 0 }"),
+        ("b", &b("n")),
+    ]);
+    assert_eq!(g.load("x", "component").len(), 1);
+    let want = "b:1:18: component 'A' has no field 'n'";
+    assert_eq!(g.load("a", "component A { count = 0 }"), [want]);
+    assert_eq!(g.load("b", &b("count")), [""; 0]);
+}
+
+#[test]
+fn failed_fibers_start_again() {
+    let src = |n| {
+        format!(
+            "component A {{ n = {n}, out = 0 }}
+             fiber f for A {{ while true {{ A.out += 10 / A.n wait 0.1 }} }}"
+        )
+    };
+    let mut g = Game::new(&[("a", &src(0))]);
+    let e = spawn(&mut g.w, &["A"]);
+    g.steps(3);
+    assert_eq!(runtime_errors(&g.w).len(), 1);
+    assert_eq!(g.load("a", &src(5)), [""; 0]);
+    g.steps(3);
+    assert_eq!(g.get(e, "A.out"), Value::Int(6));
+    assert!(runtime_errors(&g.w).is_empty());
+}
+
+#[test]
+fn events_that_lost_their_declaration_are_dropped() {
+    let src = |fields| {
+        format!(
+            "component A {{ n = 0 }} event e {{ {fields} }}
+             on e for A {{ A.n = event.b * 10 + event.a }}"
+        )
+    };
+    let mut g = Game::new(&[("a", &src("a = 1, b = 1"))]);
+    let e = spawn(&mut g.w, &["A"]);
+    for name in ["e", "unknown to scripts"] {
+        g.w.emit(Event {
+            name: name.into(),
+            args: vec![Value::Int(3), Value::Int(4)],
+            source: None,
+        });
+    }
     assert_eq!(g.load("a", "component A { n = 0 }"), [""; 0]);
+    assert_eq!(g.load("a", &src("b = 1, a = 1")), [""; 0]);
+    g.steps(1);
+    assert_eq!(g.get(e, "A.n"), Value::Int(0));
+    assert_eq!(g.w.events("unknown to scripts").len(), 1);
+}
+
+#[test]
+fn scripts_and_groups_of_the_host_can_share_a_name() {
+    let mut g = Game::new(&[]);
+    let host: (String, engine_core::System) = ("host".into(), Box::new(|_, _, _| {}));
+    g.s.set_group("physics", vec![host]);
+    assert_eq!(g.load("physics", "component A {} rule a for A {}"), [""; 0]);
+    assert_eq!(g.names(), ["host", "a"]);
 }
 
 #[test]
@@ -245,12 +343,14 @@ fn runtime_errors_of_the_old_version_are_dropped() {
     g.steps(1);
     assert_eq!(runtime_errors(&g.w).len(), 2);
     assert_eq!(g.load("a", &src(1)), [""; 0]);
+    // Those of `b` too, because an edit to `a` can fix them.
+    assert!(runtime_errors(&g.w).is_empty());
     g.steps(1);
     let errors: Vec<_> = runtime_errors(&g.w)
         .iter()
         .map(|e| (e.script, e.count))
         .collect();
-    assert_eq!(errors, [(1, 2)]);
+    assert_eq!(errors, [(1, 1)]);
     assert_eq!(
         runtime_errors(&g.w)[0].kind,
         RuntimeErrorKind::DivisionByZero
@@ -288,6 +388,19 @@ fn files_are_loaded_again_when_they_change() {
     assert!(error.starts_with(path.to_str().unwrap()), "{error}");
     // Reported once.
     assert!(!file.poll(&mut g.w, &mut g.s).unwrap());
+    // Not UTF-8.
+    std::fs::write(&path, [0xff]).unwrap();
+    assert!(!file.poll(&mut g.w, &mut g.s).unwrap());
+    assert!(matches!(
+        file.poll(&mut g.w, &mut g.s),
+        Err(FileError::Io(_))
+    ));
+    assert!(!file.poll(&mut g.w, &mut g.s).unwrap());
+    // Many editors empty a file before they write it.
+    std::fs::write(&path, "").unwrap();
+    for _ in 0..5 {
+        assert!(!file.poll(&mut g.w, &mut g.s).unwrap());
+    }
     std::fs::remove_file(&path).unwrap();
     assert!(!file.poll(&mut g.w, &mut g.s).unwrap());
     g.steps(1);
