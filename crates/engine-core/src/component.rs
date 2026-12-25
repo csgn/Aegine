@@ -53,6 +53,10 @@ impl Registry {
         self.by_name.get(name).copied()
     }
 
+    pub(crate) fn contains(&self, id: ComponentId) -> bool {
+        (id.0 as usize) < self.components.len()
+    }
+
     /// Panics if `id` was not issued by this registry.
     pub fn schema(&self, id: ComponentId) -> &Schema {
         &self.components[id.0 as usize].schema

@@ -1,0 +1,126 @@
+mod common;
+
+use common::{health_schema, Position, Velocity};
+use engine_core::{ComponentId, EcsError, Value, World};
+
+fn setup() -> (World, ComponentId, ComponentId) {
+    let mut w = World::new();
+    let pos = w.registry.register::<Position>().unwrap();
+    let vel = w.registry.register::<Velocity>().unwrap();
+    (w, pos, vel)
+}
+
+#[test]
+fn add_keeps_existing_data() {
+    let (mut w, pos, vel) = setup();
+    let e = w.spawn();
+    w.add(e, pos).unwrap();
+    w.set_field(e, pos, "x", Value::Float(5.0)).unwrap();
+    w.add(e, vel).unwrap();
+    assert_eq!(w.get_field(e, pos, "x"), Ok(Value::Float(5.0)));
+    assert_eq!(w.get_field(e, vel, "x"), Ok(Value::Float(0.0)));
+}
+
+#[test]
+fn adding_twice_changes_nothing() {
+    let (mut w, pos, _) = setup();
+    let e = w.spawn();
+    w.add(e, pos).unwrap();
+    w.set_field(e, pos, "x", Value::Float(5.0)).unwrap();
+    w.add(e, pos).unwrap();
+    assert_eq!(w.get_field(e, pos, "x"), Ok(Value::Float(5.0)));
+}
+
+#[test]
+fn despawn_middle_keeps_others() {
+    let (mut w, pos, _) = setup();
+    let es = [1.0, 2.0, 3.0].map(|x| {
+        let e = w.spawn();
+        w.add(e, pos).unwrap();
+        w.set_field(e, pos, "x", Value::Float(x)).unwrap();
+        e
+    });
+    w.despawn(es[1]).unwrap();
+    assert!(!w.is_alive(es[1]));
+    assert_eq!(w.get_field(es[0], pos, "x"), Ok(Value::Float(1.0)));
+    assert_eq!(w.get_field(es[2], pos, "x"), Ok(Value::Float(3.0)));
+}
+
+#[test]
+fn moving_first_entity_out_keeps_others() {
+    let (mut w, pos, vel) = setup();
+    let health = w.registry.register_dynamic(health_schema()).unwrap();
+    let es = [1.0, 2.0, 3.0].map(|x| {
+        let e = w.spawn();
+        w.add(e, pos).unwrap();
+        w.add(e, health).unwrap();
+        w.set_field(e, pos, "x", Value::Float(x)).unwrap();
+        w.set_field(e, health, "value", Value::Int(x as i64))
+            .unwrap();
+        e
+    });
+    w.add(es[0], vel).unwrap();
+    w.remove(es[1], pos).unwrap();
+    assert_eq!(w.get_field(es[0], pos, "x"), Ok(Value::Float(1.0)));
+    assert_eq!(w.get_field(es[2], pos, "x"), Ok(Value::Float(3.0)));
+    for (i, e) in es.into_iter().enumerate() {
+        assert_eq!(
+            w.get_field(e, health, "value"),
+            Ok(Value::Int(i as i64 + 1))
+        );
+    }
+}
+
+#[test]
+fn dead_entity_is_rejected() {
+    let (mut w, pos, _) = setup();
+    let old = w.spawn();
+    w.add(old, pos).unwrap();
+    w.despawn(old).unwrap();
+    let new = w.spawn();
+    w.add(new, pos).unwrap();
+    assert_eq!(old.index, new.index);
+
+    let dead = Err(EcsError::DeadEntity);
+    assert_eq!(w.set_field(old, pos, "x", Value::Float(9.0)), dead);
+    assert_eq!(w.add(old, pos), dead);
+    assert_eq!(w.remove(old, pos), dead);
+    assert_eq!(w.despawn(old), dead);
+    assert_eq!(w.get_field(old, pos, "x"), Err(EcsError::DeadEntity));
+    assert!(!w.has(old, pos));
+    assert_eq!(w.get_field(new, pos, "x"), Ok(Value::Float(0.0)));
+}
+
+#[test]
+fn remove_missing_component() {
+    let (mut w, pos, vel) = setup();
+    let e = w.spawn();
+    w.add(e, pos).unwrap();
+    assert_eq!(w.remove(e, vel), Err(EcsError::MissingComponent));
+    assert!(w.has(e, pos));
+    w.remove(e, pos).unwrap();
+    assert!(!w.has(e, pos));
+}
+
+#[test]
+fn field_errors_are_reported() {
+    let (mut w, pos, vel) = setup();
+    let e = w.spawn();
+    w.add(e, pos).unwrap();
+    assert_eq!(w.get_field(e, vel, "x"), Err(EcsError::MissingComponent));
+    assert_eq!(w.get_field(e, pos, "nope"), Err(EcsError::UnknownField));
+    assert_eq!(
+        w.set_field(e, pos, "x", Value::Int(1)),
+        Err(EcsError::TypeMismatch)
+    );
+}
+
+#[test]
+fn unregistered_component_is_an_error_not_a_panic() {
+    let (mut w, ..) = setup();
+    let e = w.spawn();
+    let unknown = ComponentId(99);
+    assert_eq!(w.add(e, unknown), Err(EcsError::MissingComponent));
+    assert_eq!(w.remove(e, unknown), Err(EcsError::MissingComponent));
+    assert!(!w.has(e, unknown));
+}

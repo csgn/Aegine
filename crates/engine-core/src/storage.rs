@@ -1,5 +1,7 @@
 use std::any::Any;
 
+use crate::component::ComponentId;
+use crate::entity::Entity;
 use crate::value::{EcsError, FieldDef, Reflect, Value};
 
 /// One component's values for every row of an archetype.
@@ -121,5 +123,57 @@ impl Column for DynColumn {
 
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
+    }
+}
+
+/// All entities that have exactly the components in `key`.
+pub(crate) struct Archetype {
+    /// Sorted; `columns` follows the same order.
+    pub(crate) key: Vec<ComponentId>,
+    pub(crate) columns: Vec<Box<dyn Column>>,
+    pub(crate) entities: Vec<Entity>,
+}
+
+impl Archetype {
+    pub(crate) fn has(&self, c: ComponentId) -> bool {
+        self.key.binary_search(&c).is_ok()
+    }
+
+    pub(crate) fn column(&self, c: ComponentId) -> Option<&dyn Column> {
+        let i = self.key.binary_search(&c).ok()?;
+        Some(self.columns[i].as_ref())
+    }
+
+    pub(crate) fn column_mut(&mut self, c: ComponentId) -> Option<&mut dyn Column> {
+        let i = self.key.binary_search(&c).ok()?;
+        Some(self.columns[i].as_mut())
+    }
+
+    /// Drops `row`. Returns the entity that now occupies it, if any.
+    pub(crate) fn remove_row(&mut self, row: usize) -> Option<Entity> {
+        for column in &mut self.columns {
+            column.swap_remove(row);
+        }
+        self.entities.swap_remove(row);
+        self.entities.get(row).copied()
+    }
+
+    /// Moves `row` to the end of `dst`: shared components keep their data, new
+    /// ones get defaults, the rest are dropped. Returns the entity that now
+    /// occupies `row`, if any.
+    pub(crate) fn move_row(&mut self, row: usize, dst: &mut Archetype) -> Option<Entity> {
+        for (c, column) in self.key.iter().zip(&mut self.columns) {
+            match dst.column_mut(*c) {
+                Some(dst_column) => column.move_to(row, dst_column),
+                None => column.swap_remove(row),
+            }
+        }
+        for (c, column) in dst.key.iter().zip(&mut dst.columns) {
+            if !self.has(*c) {
+                column.push_default();
+            }
+        }
+        dst.entities.push(self.entities.swap_remove(row));
+        self.entities.get(row).copied()
     }
 }
