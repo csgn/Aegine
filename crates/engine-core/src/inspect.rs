@@ -27,6 +27,9 @@ impl World {
 
     /// Writes what `dump` returns as compact JSON text, without building it in
     /// memory first. Fails only if `out` does.
+    ///
+    /// Names are always sorted. In `dump` they are too, unless a crate in the
+    /// build enables the `preserve_order` feature of `serde_json`.
     pub fn write_json(&self, out: &mut impl Write) -> io::Result<()> {
         self.write_entities(&self.query(&[], &[]), out)
     }

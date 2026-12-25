@@ -3,7 +3,7 @@ mod common;
 use std::io::{self, ErrorKind, Write};
 
 use common::{health_schema, Position};
-use engine_core::{ComponentId, Entity, FieldDef, Schema, Value, World};
+use engine_core::{ComponentId, EcsError, Entity, FieldDef, Reflect, Schema, Value, World};
 use serde_json::json;
 
 #[test]
@@ -225,16 +225,25 @@ fn large_worlds_are_written_in_several_parts() {
     assert_eq!(parts.0.concat(), w.dump().to_string().into_bytes());
 }
 
-/// Takes a number of bytes and then fails.
-struct Full(usize);
+/// Takes a few bytes at a time, with interruptions. Fails once, at call `fails_at`.
+#[derive(Default)]
+struct Slow {
+    calls: usize,
+    fails_at: usize,
+    bytes: Vec<u8>,
+}
 
-impl Write for Full {
+impl Write for Slow {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if self.0 == 0 {
+        self.calls += 1;
+        if self.calls == self.fails_at {
             return Err(ErrorKind::StorageFull.into());
         }
-        let n = bytes.len().min(self.0);
-        self.0 -= n;
+        if self.calls.is_multiple_of(3) {
+            return Err(ErrorKind::Interrupted.into());
+        }
+        let n = bytes.len().min(700);
+        self.bytes.extend(&bytes[..n]);
         Ok(n)
     }
 
@@ -244,13 +253,62 @@ impl Write for Full {
 }
 
 #[test]
-fn write_errors_are_returned() {
+fn slow_outputs_get_everything() {
     let mut w = World::new();
     for _ in 0..2_000 {
         w.spawn();
     }
-    for room in [0, 10_000] {
-        let error = w.write_json(&mut Full(room)).unwrap_err();
+    let mut out = Slow::default();
+    w.write_json(&mut out).unwrap();
+    assert_eq!(out.bytes, w.dump().to_string().into_bytes());
+}
+
+#[test]
+fn write_errors_are_returned() {
+    // With one entity, all text is written at the end.
+    for (entities, fails_at) in [(1, 1), (2_000, 1), (2_000, 20)] {
+        let mut w = World::new();
+        for _ in 0..entities {
+            w.spawn();
+        }
+        let mut out = Slow {
+            fails_at,
+            ..Slow::default()
+        };
+        let error = w.write_json(&mut out).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::StorageFull);
+        assert_eq!(out.calls, fails_at, "it stops at the error");
     }
+}
+
+/// Has a value only for its second field.
+#[derive(Default)]
+struct Partial;
+
+impl Reflect for Partial {
+    fn schema() -> Schema {
+        let int = Value::Int(0);
+        schema(
+            "Partial",
+            &[("a", int.clone()), ("b", int.clone()), ("c", int)],
+        )
+    }
+
+    fn get(&self, field: &str) -> Option<Value> {
+        (field == "b").then_some(Value::Int(7))
+    }
+
+    fn set(&mut self, _: &str, _: Value) -> Result<(), EcsError> {
+        Ok(())
+    }
+}
+
+#[test]
+fn fields_without_a_value_are_left_out() {
+    let mut w = World::new();
+    let partial = w.registry.register::<Partial>().unwrap();
+    let e = w.spawn();
+    w.add(e, partial).unwrap();
+    assert!(written(&w).contains(r#"{"Partial":{"b":7}}"#));
+    assert_eq!(written(&w), w.dump().to_string());
 }
