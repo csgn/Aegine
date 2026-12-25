@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use crate::component::{ComponentId, Registry};
 use crate::entity::{Entities, Entity};
-use crate::storage::Archetype;
-use crate::value::{EcsError, Value};
+use crate::storage::{Archetype, TypedColumn};
+use crate::value::{EcsError, Reflect, Value};
 
 #[derive(Clone, Copy)]
 struct Location {
@@ -126,6 +126,40 @@ impl World {
             .column_mut(c)
             .ok_or(EcsError::MissingComponent)?
             .set(at.row, f, v)
+    }
+
+    /// Entities that have all of `with` and none of `without`, in id order.
+    pub fn query(&self, with: &[ComponentId], without: &[ComponentId]) -> Vec<Entity> {
+        let mut found: Vec<Entity> = self
+            .archetypes
+            .iter()
+            .filter(|a| with.iter().all(|&c| a.has(c)) && !without.iter().any(|&c| a.has(c)))
+            .flat_map(|a| a.entities.iter().copied())
+            .collect();
+        found.sort_unstable();
+        found
+    }
+
+    /// `None` if `e` is dead, lacks the component, or `T` is not registered.
+    pub fn get<T: Reflect>(&self, e: Entity) -> Option<&T> {
+        let at = self.locate(e).ok()?;
+        self.archetypes[at.archetype]
+            .column(self.registry.id_of::<T>()?)?
+            .as_any()
+            .downcast_ref::<TypedColumn<T>>()?
+            .rows
+            .get(at.row)
+    }
+
+    /// `None` in the same cases as `get`.
+    pub fn get_mut<T: Reflect>(&mut self, e: Entity) -> Option<&mut T> {
+        let at = self.locate(e).ok()?;
+        self.archetypes[at.archetype]
+            .column_mut(self.registry.id_of::<T>()?)?
+            .as_any_mut()
+            .downcast_mut::<TypedColumn<T>>()?
+            .rows
+            .get_mut(at.row)
     }
 
     fn locate(&self, e: Entity) -> Result<Location, EcsError> {

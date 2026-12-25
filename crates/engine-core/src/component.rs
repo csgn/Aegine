@@ -1,3 +1,4 @@
+use std::any::TypeId;
 use std::collections::BTreeMap;
 
 use crate::storage::{Column, DynColumn, TypedColumn};
@@ -17,13 +18,16 @@ struct ComponentInfo {
 pub struct Registry {
     components: Vec<ComponentInfo>,
     by_name: BTreeMap<String, ComponentId>,
+    by_type: BTreeMap<TypeId, ComponentId>,
 }
 
 impl Registry {
     pub fn register<T: Reflect + Default>(&mut self) -> Result<ComponentId, EcsError> {
-        self.insert(T::schema(), |_| {
+        let id = self.insert(T::schema(), |_| {
             Box::new(TypedColumn::<T> { rows: Vec::new() })
-        })
+        })?;
+        self.by_type.insert(TypeId::of::<T>(), id);
+        Ok(id)
     }
 
     pub fn register_dynamic(&mut self, s: Schema) -> Result<ComponentId, EcsError> {
@@ -51,6 +55,10 @@ impl Registry {
 
     pub fn id(&self, name: &str) -> Option<ComponentId> {
         self.by_name.get(name).copied()
+    }
+
+    pub(crate) fn id_of<T: 'static>(&self) -> Option<ComponentId> {
+        self.by_type.get(&TypeId::of::<T>()).copied()
     }
 
     pub(crate) fn contains(&self, id: ComponentId) -> bool {
