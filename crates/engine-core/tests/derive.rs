@@ -85,3 +85,20 @@ component!(FromMacro, f64);
 fn field_type_may_come_from_a_macro() {
     assert_eq!(FromMacro::default().get("x"), Some(Value::Float(0.0)));
 }
+
+#[derive(Reflect, Default)]
+struct Droppable {
+    name: String,
+}
+
+impl Drop for Droppable {
+    fn drop(&mut self) {}
+}
+
+#[test]
+fn component_may_implement_drop() {
+    assert_eq!(
+        Droppable::schema().fields[0].default,
+        Value::Str(String::new())
+    );
+}

@@ -42,7 +42,9 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         defs.push(quote! {
             ::engine_core::FieldDef {
                 name: ::std::string::String::from(#name),
-                default: ::engine_core::Value::#variant(default.#ident),
+                default: ::engine_core::Value::#variant(
+                    ::core::clone::Clone::clone(&default.#ident)
+                ),
             }
         });
         gets.push(quote! {
