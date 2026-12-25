@@ -30,6 +30,8 @@ pub enum RuntimeErrorKind {
 /// An error that stopped a rule for one entity. Repeats are counted, not listed.
 #[derive(Clone, PartialEq, Debug)]
 pub struct RuntimeError {
+    /// Which script: 0 for the first one compiled for this world, and so on.
+    pub script: u32,
     pub rule: String,
     pub pos: Pos,
     pub kind: RuntimeErrorKind,
@@ -46,19 +48,26 @@ pub fn runtime_errors(world: &World) -> &[RuntimeError] {
     world.resource::<ErrorLog>().map_or(&[], |log| &log.0)
 }
 
-fn report(world: &mut World, rule: &Rule, (pos, kind): Failure, entity: Option<Entity>) {
+fn report(
+    world: &mut World,
+    script: u32,
+    rule: &Rule,
+    (pos, kind): Failure,
+    entity: Option<Entity>,
+) {
     if world.resource::<ErrorLog>().is_none() {
         world.insert_resource(ErrorLog::default());
     }
     let log = &mut world.resource_mut::<ErrorLog>().expect("just inserted").0;
     let known = log
         .iter_mut()
-        .find(|e| e.rule == rule.name.text && e.pos == pos && e.kind == kind);
+        .find(|e| e.script == script && e.pos == pos && e.kind == kind);
     if let Some(e) = known {
         e.count += 1;
         e.entity = entity;
     } else {
         log.push(RuntimeError {
+            script,
             rule: rule.name.text.clone(),
             pos,
             kind,
@@ -70,6 +79,7 @@ fn report(world: &mut World, rule: &Rule, (pos, kind): Failure, entity: Option<E
 
 /// A checked script, ready to run.
 pub struct Program {
+    pub(crate) script: u32,
     pub(crate) rules: Vec<Rule>,
     /// The declared events, by name.
     pub(crate) events: BTreeMap<String, Schema>,
@@ -83,9 +93,10 @@ impl Program {
         for rule in self.rules {
             let events = Rc::clone(&events);
             let name = rule.name.text.clone();
+            let script = self.script;
             schedule.add(&name, move |w: &mut World, c: &mut Commands, dt: f64| {
-                if let Err(failure) = run_rule(&rule, &events, w, c, dt) {
-                    report(w, &rule, failure, None);
+                if let Err(failure) = run_rule(script, &rule, &events, w, c, dt) {
+                    report(w, script, &rule, failure, None);
                 }
             });
         }
@@ -96,6 +107,7 @@ type Failure = (Pos, RuntimeErrorKind);
 
 /// Fails only if the rule cannot run at all.
 fn run_rule(
+    script: u32,
     rule: &Rule,
     events: &BTreeMap<String, Schema>,
     world: &mut World,
@@ -115,7 +127,7 @@ fn run_rule(
             locals: Vec::new(),
         };
         if let Err(failure) = body.block(&rule.body) {
-            report(world, rule, failure, Some(entity));
+            report(world, script, rule, failure, Some(entity));
         }
     };
     let Trigger::Event(name) = &rule.trigger else {
@@ -129,7 +141,7 @@ fn run_rule(
     for event in received {
         if !args_match(schema, &event.args) {
             let failure = (rule.name.pos, RuntimeErrorKind::BadEventArgs);
-            report(world, rule, failure, event.source);
+            report(world, script, rule, failure, event.source);
             continue;
         }
         let mut targets = match event.source {

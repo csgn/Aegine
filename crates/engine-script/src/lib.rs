@@ -7,6 +7,8 @@ mod lexer;
 mod parser;
 mod run;
 
+use std::collections::BTreeMap;
+
 use engine_core::{FieldDef, Schema, World};
 
 pub use diagnostic::{Diagnostic, Pos};
@@ -17,7 +19,9 @@ pub use run::{runtime_errors, Program, RuntimeError, RuntimeErrorKind, MAX_PENDI
 /// world is unchanged.
 pub fn compile(src: &str, world: &mut World) -> Result<Program, Vec<Diagnostic>> {
     let script = parser::parse(src).map_err(|e| vec![e])?;
-    let errors = check::check(&script, &world.registry);
+    let mut errors = check::check(&script, &world.registry);
+    errors.extend(conflicting_events(&script, world));
+    errors.sort_by_key(|e| (e.pos.line, e.pos.column));
     if !errors.is_empty() {
         return Err(errors);
     }
@@ -28,10 +32,48 @@ pub fn compile(src: &str, world: &mut World) -> Result<Program, Vec<Diagnostic>>
             .expect("names were checked");
     }
     let events = script.events.into_iter().map(schema);
+    let events: BTreeMap<String, Schema> = events.map(|s| (s.name.clone(), s)).collect();
+    if world.resource::<Compiled>().is_none() {
+        world.insert_resource(Compiled::default());
+    }
+    let compiled = world.resource_mut::<Compiled>().expect("just inserted");
+    let script_index = compiled.scripts;
+    compiled.scripts += 1;
+    compiled.events.extend(events.clone());
     Ok(Program {
+        script: script_index,
         rules: script.rules,
-        events: events.map(|s| (s.name.clone(), s)).collect(),
+        events,
     })
+}
+
+/// What earlier scripts brought into a world.
+#[derive(Default)]
+struct Compiled {
+    scripts: u32,
+    events: BTreeMap<String, Schema>,
+}
+
+/// Arguments are passed by position, so every script must declare an event
+/// with the same fields in the same order. Defaults may differ.
+fn conflicting_events(script: &ast::Script, world: &World) -> Vec<Diagnostic> {
+    let Some(compiled) = world.resource::<Compiled>() else {
+        return Vec::new();
+    };
+    let differs = |d: &&ast::Declaration| {
+        compiled.events.get(&d.name.text).is_some_and(|earlier| {
+            let earlier = earlier.fields.iter().map(|f| (&f.name, f.default.ty()));
+            !earlier.eq(d.fields.iter().map(|(name, v)| (&name.text, v.ty())))
+        })
+    };
+    let conflicts = script.events.iter().filter(differs);
+    conflicts
+        .map(|d| {
+            let name = &d.name.text;
+            let message = format!("event '{name}' is declared differently by an earlier script");
+            Diagnostic::new(d.name.pos, message)
+        })
+        .collect()
 }
 
 fn schema(d: ast::Declaration) -> Schema {
