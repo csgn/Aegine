@@ -17,18 +17,20 @@ use crate::fiber::Fibers;
 pub const MAX_PENDING_EVENTS: usize = 10_000;
 
 /// How many steps a body may take without reaching a `wait` or its end. Each
-/// statement is a step, and so is each part of an expression. The limit
+/// statement is a step, and so is each part of an expression. Each entity that
+/// an `each` visits starts the count again. The limit
 /// keeps loops that never wait from freezing the game.
 pub const MAX_STEPS: usize = 10_000;
 
 /// How many steps one rule may take in a frame, over all entities and events.
-/// Each run of its body counts as one more. The rule skips the rest of its work
-/// in that frame.
+/// Each run of its body counts as one more. After that, the rule skips the
+/// remaining entities or events in that frame. A body that has started may finish,
+/// but fails if it alone takes this many steps.
 pub const MAX_FRAME_STEPS: usize = 2_000_000;
 
-/// How much one rule may queue in a frame with `add`, `remove`, `despawn` and
-/// `spawn`. Each command, component and field counts as one, and long strings
-/// count as more.
+/// How much one rule may queue in a frame with `add`, `remove`, `despawn`,
+/// `spawn` and `emit`. Each command, event, component and field counts as one,
+/// and long strings count as more.
 pub const MAX_FRAME_COMMANDS: usize = 1_000_000;
 
 /// Scripts cannot spawn while this many entities are alive or about to be.
@@ -45,11 +47,11 @@ pub enum RuntimeErrorKind {
     TooManyEvents,
     /// `MAX_ENTITIES` was reached.
     TooManyEntities,
-    /// The rule queued `MAX_FRAME_COMMANDS` changes in one frame.
+    /// The rule reached `MAX_FRAME_COMMANDS` in one frame.
     TooManyCommands,
     /// The body took `MAX_STEPS` steps without a `wait`.
     TooManySteps,
-    /// The rule took `MAX_FRAME_STEPS` steps in one frame.
+    /// The rule or a single body reached `MAX_FRAME_STEPS` in one frame.
     TooManyFrameSteps,
     /// The world refused an access, for example because the component's
     /// `Reflect` implementation did.
@@ -310,6 +312,7 @@ impl Body<'_> {
     pub(crate) fn run(&mut self, system: &RuleSystem) -> Result<Outcome, Failure> {
         self.usage.steps += 1;
         let mut limit = self.usage.steps + MAX_STEPS;
+        let body_limit = self.usage.steps + MAX_FRAME_STEPS;
         let mut pos = Pos { line: 1, column: 1 };
         while let Some(op) = system.code.get(self.frame.at) {
             pos = op.pos().unwrap_or(pos);
@@ -354,9 +357,10 @@ impl Body<'_> {
                     if let Some(&e) = entities.get(*done) {
                         *done += 1;
                         self.bind(name, e);
-                        // The loop ends by itself, so only the limit for the
-                        // whole rule applies to it.
-                        if self.usage.steps >= MAX_FRAME_STEPS {
+                        // The loop ends by itself, so `MAX_STEPS` does not apply
+                        // to it. What other entities have used up does not count:
+                        // failing would end a fiber that did nothing wrong.
+                        if self.usage.steps >= body_limit {
                             return Err((pos, RuntimeErrorKind::TooManyFrameSteps));
                         }
                         limit = self.usage.steps + MAX_STEPS;
@@ -438,6 +442,8 @@ impl Body<'_> {
                 for (name, value) in fields {
                     args[field_index(schema, name)] = self.eval(value)?;
                 }
+                let weight = args.iter().map(value_weight).sum::<usize>();
+                self.charge(stmt.pos, 1 + weight)?;
                 let source = match to {
                     _ if *broadcast => None,
                     None => Some(self.entity),
@@ -458,7 +464,8 @@ impl Body<'_> {
             }
             StmtKind::Add(init) => {
                 let (component, fields) = self.init(init)?;
-                self.queue(stmt.pos, 1 + weight(&fields))?;
+                let weight = self.weight(component, &fields);
+                self.queue(stmt.pos, 1 + weight)?;
                 self.commands.add_with(self.entity, component, fields);
             }
             StmtKind::Spawn(components) => {
@@ -467,8 +474,9 @@ impl Body<'_> {
                 if self.world.entity_count() + self.commands.pending_spawns() >= MAX_ENTITIES {
                     return Err((stmt.pos, RuntimeErrorKind::TooManyEntities));
                 }
-                let fields = components.iter().map(|(_, fields)| 1 + weight(fields));
-                self.queue(stmt.pos, 1 + fields.sum::<usize>())?;
+                let weights = components.iter().map(|(c, f)| 1 + self.weight(*c, f));
+                let weight = weights.sum::<usize>();
+                self.queue(stmt.pos, 1 + weight)?;
                 self.commands.spawn(components);
             }
             StmtKind::Remove(name) => {
@@ -486,11 +494,24 @@ impl Body<'_> {
 
     /// Must come right before each command.
     fn queue(&mut self, pos: Pos, weight: usize) -> Result<(), Failure> {
+        self.charge(pos, weight)?;
+        self.usage.queued.push(pos);
+        Ok(())
+    }
+
+    /// What a component with these fields and defaults takes to create.
+    fn weight(&self, c: ComponentId, fields: &[(String, Value)]) -> usize {
+        let defaults = self.world.registry.schema(c).fields.iter();
+        let fields = fields.iter().map(|(_, v)| v);
+        let values = defaults.map(|f| &f.default).chain(fields);
+        values.map(value_weight).sum()
+    }
+
+    fn charge(&mut self, pos: Pos, weight: usize) -> Result<(), Failure> {
         if self.usage.commands + weight > MAX_FRAME_COMMANDS {
             return Err((pos, RuntimeErrorKind::TooManyCommands));
         }
         self.usage.commands += weight;
-        self.usage.queued.push(pos);
         Ok(())
     }
 
@@ -583,12 +604,11 @@ impl Body<'_> {
     }
 }
 
-fn weight(fields: &[(String, Value)]) -> usize {
-    let weights = fields.iter().map(|(_, v)| match v {
+fn value_weight(v: &Value) -> usize {
+    match v {
         Value::Str(s) => 1 + s.len() / 64,
         _ => 1,
-    });
-    weights.sum()
+    }
 }
 
 fn field_index(schema: &Schema, field: &Name) -> usize {

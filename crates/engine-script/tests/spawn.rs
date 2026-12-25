@@ -110,3 +110,18 @@ fn queued_commands_are_limited() {
         "{kinds:?}"
     );
 }
+
+#[test]
+fn long_strings_in_events_and_defaults_are_limited() {
+    let long = "x".repeat(64_000);
+    for body in ["emit e", "emit e to none", "spawn { B }", "add B"] {
+        let (mut w, mut s) = load(&format!(
+            "component A {{}} component B {{ s = \"{long}\" }} event e {{ s = \"{long}\" }}
+             fiber f for A {{ while true {{ {body} }} }}"
+        ));
+        spawn(&mut w, &["A"]);
+        s.step(&mut w, 0.1);
+        let kinds: Vec<_> = runtime_errors(&w).iter().map(|e| e.kind).collect();
+        assert_eq!(kinds, [RuntimeErrorKind::TooManyCommands], "{body}");
+    }
+}

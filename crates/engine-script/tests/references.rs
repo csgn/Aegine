@@ -202,3 +202,32 @@ fn hitting_two_targets_at_once_is_safe() {
     );
     assert!(runtime_errors(&w).is_empty());
 }
+
+#[test]
+fn a_fiber_survives_a_frame_that_is_too_long() {
+    let (mut w, mut s) = load(
+        "component A { n = 0, seen = 0 } component B {}
+         fiber f for A { while true { A.seen = 0 each e for B { A.seen += 1 } A.n += 1 wait 0.1 } }",
+    );
+    for _ in 0..200 {
+        spawn(&mut w, &["A"]);
+    }
+    let others: Vec<_> = (0..3_000).map(|_| spawn(&mut w, &["B"])).collect();
+    s.step(&mut w, 0.1);
+    let kinds: Vec<_> = runtime_errors(&w).iter().map(|e| e.kind).collect();
+    assert_eq!(kinds, [RuntimeErrorKind::TooManyFrameSteps]);
+    for e in others {
+        w.despawn(e).unwrap();
+    }
+    for _ in 0..5 {
+        s.step(&mut w, 0.1);
+    }
+    let a = id(&w, "A");
+    for e in w.query(&[a], &[]) {
+        let Ok(Value::Int(n)) = w.get_field(e, a, "n") else {
+            panic!()
+        };
+        assert!(n >= 5, "{e:?} stopped after {n}");
+        assert_eq!(w.get_field(e, a, "seen"), Ok(Value::Int(0)));
+    }
+}
