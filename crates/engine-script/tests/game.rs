@@ -1,7 +1,7 @@
 mod common;
 
 use common::{id, load, spawn};
-use engine_core::{Event, Schedule, Value, World};
+use engine_core::{Entity, Event, Schedule, Value, World};
 use engine_script::{compile, runtime_errors};
 
 #[test]
@@ -39,6 +39,55 @@ fn sample_game_is_deterministic() {
     assert_eq!(run(), run());
 }
 
+const DT: f64 = 1.0 / 60.0;
+
+fn turret() -> (World, Schedule, Entity) {
+    let (mut w, s) = load(include_str!("turret.script"));
+    let e = spawn(&mut w, &["Position", "Turret"]);
+    (w, s, e)
+}
+
+#[test]
+fn turret_scenario() {
+    let run = || {
+        let (mut w, mut s, e) = turret();
+        let mut dumps = Vec::new();
+        for frame in 1..=991 {
+            s.step(&mut w, DT);
+            if frame == 91 {
+                let ammo = w.get_field(e, id(&w, "Turret"), "ammo");
+                assert_eq!(ammo, Ok(Value::Int(0)));
+                assert_eq!(w.query(&[id(&w, "Bullet")], &[]).len(), 3);
+                assert_eq!(w.entity_count(), 4);
+            }
+            if frame % 100 == 0 {
+                dumps.push(w.dump());
+            }
+        }
+        assert_eq!(w.entity_count(), 1);
+        assert!(runtime_errors(&w).is_empty());
+        dumps
+    };
+    assert_eq!(run(), run());
+}
+
+#[test]
+fn a_dead_turret_stops_shooting() {
+    let (mut w, mut s, e) = turret();
+    for frame in 1..=231 {
+        s.step(&mut w, DT);
+        if frame == 31 {
+            w.emit(Event {
+                name: "hit".into(),
+                args: vec![Value::Int(1)],
+                source: Some(e),
+            });
+        }
+    }
+    let ammo = w.get_field(e, id(&w, "Turret"), "ammo");
+    assert_eq!(ammo, Ok(Value::Int(2)));
+}
+
 /// A fixed-seed generator, so failures repeat.
 struct Lcg(u64);
 
@@ -55,15 +104,16 @@ impl Lcg {
 #[test]
 fn token_soup_never_panics() {
     #[rustfmt::skip]
-    const WORDS: [&str; 57] = [
+    const WORDS: [&str; 63] = [
         "component", "event", "rule", "on", "for", "without", "let", "if", "else", "emit",
         "broadcast", "add", "remove", "despawn", "has", "dt", "int", "float", "and", "or",
         "not", "true", "false", "A", "B", "e", "n", "x", "a", "0", "1", "9223372036854775807",
         "0.5", "\"s\"", "{", "}", "(", ")", ",", ".", "=", "+=", "-=", "*=", "/=", "==", "!=",
         "<", "<=", ">", ">=", "+", "-", "*", "/", "%", "//\n",
+        "fiber", "behavior", "spawn", "wait", "until", "while",
     ];
     // Whole statements make it likely that some scripts get past the checker.
-    const STATEMENTS: [&str; 10] = [
+    const STATEMENTS: [&str; 13] = [
         "A.n = A.n / A.n",
         "A.n *= 9223372036854775807",
         "A.x -= float(A.n) % dt",
@@ -74,6 +124,18 @@ fn token_soup_never_panics() {
         "emit e { n = A.n }",
         "if has B { A.n += 1 } else { remove B }",
         "A.n = int(A.x / 0.0)",
+        "spawn { A { n = A.n } }",
+        "add A { x = A.x }",
+        "spawn { A, B }",
+    ];
+    const FIBER_STATEMENTS: [&str; 7] = [
+        "wait 0.0",
+        "wait A.x",
+        "wait until has B",
+        "while A.n > 0 { A.n -= 1 }",
+        "while true { wait 0.05 emit e }",
+        "spawn { A }",
+        "A.n = A.n / A.n",
     ];
     let mut random = Lcg(1);
     let mut soup = |words: &[&str], max| {
@@ -95,9 +157,12 @@ fn token_soup_never_panics() {
             }
             _ => {
                 let (a, b) = (soup(&STATEMENTS, 6), soup(&STATEMENTS, 3));
+                let (f, g) = (soup(&FIBER_STATEMENTS, 5), soup(&FIBER_STATEMENTS, 5));
                 format!(
                     "component A {{ n = 1, x = 1.0 }} component B {{}} event e {{ n = 0 }}
-                     rule r for A {{ {a} }} on e for A without B {{ {b} A.n = event.n }}"
+                     rule r for A {{ {a} }} on e for A without B {{ {b} A.n = event.n }}
+                     fiber f for A {{ {f} }}
+                     behavior C {{ n = 1 }} for A {{ rule q {{ {b} C.n += 1 }} fiber g {{ {g} }} }}"
                 )
             }
         };
@@ -108,13 +173,17 @@ fn token_soup_never_panics() {
         ran += 1;
         program.install(&mut s);
         let e = w.spawn();
-        for name in ["A", "B"] {
+        for name in ["A", "B", "C"] {
             if let Some(c) = w.registry.id(name) {
                 w.add(e, c).unwrap();
             }
         }
-        for _ in 0..2 {
+        for _ in 0..4 {
             s.step(&mut w, 0.1);
+            // Growth has its own tests; here it would only take time.
+            if w.entity_count() > 50 || w.pending_events() > 500 {
+                break;
+            }
         }
     }
     assert!(ran > 5_000, "only {ran} scripts ran");
@@ -134,12 +203,13 @@ fn deepest_scripts_fit_a_small_stack() {
             )
         };
         let blocks = |n| format!("{}{}", "if true { ".repeat(n), "}".repeat(n));
-        let shapes: [&dyn Fn(usize) -> String; 4] = [&parens, &mixed, &casts, &blocks];
+        let loops = |n| format!("{}wait 1.0{}", "while true { ".repeat(n), "}".repeat(n));
+        let shapes: [&dyn Fn(usize) -> String; 5] = [&parens, &mixed, &casts, &blocks, &loops];
         for shape in shapes {
             let mut deepest = 0;
             for depth in [30, 40, 50, 60, 5_000] {
                 let src = format!(
-                    "component A {{ n = 1 }} rule r for A {{ {} }}",
+                    "component A {{ n = 1 }} fiber f for A {{ {} }}",
                     shape(depth)
                 );
                 let (mut w, mut s) = (World::new(), Schedule::default());

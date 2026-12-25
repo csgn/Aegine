@@ -1,0 +1,20 @@
+component Position { x = 0.0 }
+component Bullet { speed = 5.0 }
+component Dead {}
+event hit { amount = 1 }
+
+behavior Turret { delay = 0.5, ammo = 3 } for Position {
+    fiber shoot without Dead {
+        while Turret.ammo > 0 {
+            wait Turret.delay
+            spawn { Position { x = Position.x }, Bullet { speed = 8.0 } }
+            Turret.ammo -= 1
+        }
+    }
+    on hit { add Dead }
+}
+
+rule fly for Position, Bullet {
+    Position.x += Bullet.speed * dt
+    if Position.x > 100.0 { despawn }
+}
