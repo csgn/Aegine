@@ -12,6 +12,7 @@ Notable changes to Aegine, newest first. The format follows [Keep a Changelog](h
 - Components stored by archetype, defined in Rust with `#[derive(Reflect)]` or at run time.
 - Resources, events that last one frame, queued commands and a fixed-step schedule.
 - `World::dump`, which returns every entity as JSON.
+- `World::write_json` and `World::write_entities`, which write the same JSON as text without building it in memory.
 - Entity references as field values (`Value::Entity`, `Option<Entity>` in Rust).
 - `Commands::apply_with`, which reports failed commands instead of panicking.
 - `World::get_field_at` and `World::set_field_at`, which access a field by index instead of by name.

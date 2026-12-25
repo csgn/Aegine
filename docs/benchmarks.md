@@ -6,7 +6,7 @@ Machine: linux, x86_64, 4 cores (one is used).
 
 Times depend on the machine, so compare only reports from the same one. On a shared or cloud machine, even two runs of the same code can differ by a factor of two. Allocation figures hardly vary.
 
-- **Median, p95, max:** time of one frame, or of one call for `core/dump` and `script/compile`.
+- **Median, p95, max:** time of one frame, or of one call for `core/dump`, `core/write` and `script/compile`.
 - **Budget:** share of a 60 Hz frame (16.67 ms) that the median uses.
 - **Allocations, Allocated:** per frame or call, including memory freed again.
 - **Peak:** the most memory in use at once.
@@ -16,25 +16,26 @@ Times depend on the machine, so compare only reports from the same one. On a sha
 
 | Scenario | Median | p95 | Max | Budget | Allocations | Allocated | Peak | Growth |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|
-| `core/query` | 17.5 µs | 17.7 µs | 56.7 µs | 0.1% | 1 | 78.1 KiB | 853.6 KiB | 0 B |
-| `core/typed` | 148.8 µs | 165.7 µs | 230.9 µs | 0.9% | 1 | 78.1 KiB | 853.6 KiB | 0 B |
-| `core/by-name` | 300.9 µs | 343.9 µs | 408.8 µs | 1.8% | 1 | 78.1 KiB | 853.6 KiB | 0 B |
-| `core/add-remove` | 583.8 µs | 628.4 µs | 997.4 µs | 3.5% | 15014 | 1.5 MiB | 1.8 MiB | 0 B |
-| `core/spawn` | 178.3 µs | 200.4 µs | 315.0 µs | 1.1% | 6010 | 240.0 KiB | 937.5 KiB | 0 B |
-| `core/dump` | 48.38 ms | 50.37 ms | 56.24 ms | – | 310005 | 72.1 MiB | 50.2 MiB | 0 B |
-| `script/rule` | 694.7 µs | 747.5 µs | 985.8 µs | 4.2% | 1 | 78.1 KiB | 855.0 KiB | 0 B |
-| `script/branches` | 1.42 ms | 1.55 ms | 1.90 ms | 8.5% | 10001 | 1015.6 KiB | 1.4 MiB | 0 B |
-| `script/waiting` | 0.1 µs | 0.1 µs | 0.4 µs | 0.0% | 0 | 0 B | 3.1 MiB | 0 B |
-| `script/waking` | 872.6 µs | 918.1 µs | 1.12 ms | 5.2% | 0 | 0 B | 2.9 MiB | 0 B |
-| `script/events` | 946.2 µs | 1.03 ms | 1.20 ms | 5.7% | 25014 | 762.7 KiB | 2.3 MiB | 0 B |
-| `script/with` | 691.8 µs | 715.6 µs | 817.0 µs | 4.2% | 10001 | 1015.6 KiB | 1.4 MiB | 0 B |
-| `script/each` | 3.47 ms | 3.55 ms | 5.25 ms | 20.8% | 404 | 42.5 KiB | 37.2 KiB | 0 B |
-| `script/nearest` | 1.00 ms | 1.04 ms | 1.24 ms | 6.0% | 2016 | 440.6 KiB | 434.8 KiB | 0 B |
-| `script/within` | 3.08 ms | 3.13 ms | 3.25 ms | 18.5% | 11535 | 1.2 MiB | 435.3 KiB | 0 B |
-| `script/spawn` | 252.0 µs | 272.3 µs | 324.1 µs | 1.5% | 5029 | 503.4 KiB | 494.7 KiB | 0 B |
-| `script/end` | 359.7 µs | 387.9 µs | 417.3 µs | 2.2% | 7196 | 558.7 KiB | 526.6 KiB | 0 B |
-| `script/compile` | 1.15 ms | 1.23 ms | 1.37 ms | – | 20305 | 3.1 MiB | 2.0 MiB | 0 B |
-| `game` | 534.9 µs | 793.0 µs | 907.2 µs | 3.2% | 181 | 279.3 KiB | 763.7 KiB | 322 B |
+| `core/query` | 20.1 µs | 20.9 µs | 107.7 µs | 0.1% | 1 | 78.1 KiB | 853.6 KiB | 0 B |
+| `core/typed` | 150.8 µs | 169.8 µs | 218.3 µs | 0.9% | 1 | 78.1 KiB | 853.6 KiB | 0 B |
+| `core/by-name` | 282.1 µs | 303.9 µs | 316.6 µs | 1.7% | 1 | 78.1 KiB | 853.6 KiB | 0 B |
+| `core/add-remove` | 567.5 µs | 664.5 µs | 706.6 µs | 3.4% | 15014 | 1.5 MiB | 1.8 MiB | 0 B |
+| `core/spawn` | 172.4 µs | 192.8 µs | 214.1 µs | 1.0% | 6010 | 240.0 KiB | 937.5 KiB | 0 B |
+| `core/dump` | 44.14 ms | 46.40 ms | 47.31 ms | – | 310005 | 72.1 MiB | 50.2 MiB | 0 B |
+| `core/write` | 1.10 ms | 1.68 ms | 1.91 ms | – | 28 | 106.9 KiB | 867.9 KiB | 0 B |
+| `script/rule` | 693.9 µs | 710.3 µs | 893.4 µs | 4.2% | 1 | 78.1 KiB | 855.0 KiB | 0 B |
+| `script/branches` | 1.42 ms | 1.51 ms | 1.79 ms | 8.5% | 10001 | 1015.6 KiB | 1.4 MiB | 0 B |
+| `script/waiting` | 0.1 µs | 0.1 µs | 0.3 µs | 0.0% | 0 | 0 B | 3.1 MiB | 0 B |
+| `script/waking` | 864.0 µs | 919.6 µs | 1.17 ms | 5.2% | 0 | 0 B | 2.9 MiB | 0 B |
+| `script/events` | 948.0 µs | 1.02 ms | 1.15 ms | 5.7% | 25014 | 762.7 KiB | 2.3 MiB | 0 B |
+| `script/with` | 697.2 µs | 721.8 µs | 836.3 µs | 4.2% | 10001 | 1015.6 KiB | 1.4 MiB | 0 B |
+| `script/each` | 3.50 ms | 3.56 ms | 4.29 ms | 21.0% | 404 | 42.5 KiB | 37.2 KiB | 0 B |
+| `script/nearest` | 984.4 µs | 1.07 ms | 1.33 ms | 5.9% | 2016 | 440.6 KiB | 434.8 KiB | 0 B |
+| `script/within` | 3.15 ms | 3.25 ms | 4.08 ms | 18.9% | 11535 | 1.2 MiB | 435.3 KiB | 0 B |
+| `script/spawn` | 251.9 µs | 270.7 µs | 287.4 µs | 1.5% | 5029 | 503.4 KiB | 494.7 KiB | 0 B |
+| `script/end` | 363.7 µs | 385.8 µs | 404.5 µs | 2.2% | 7196 | 558.7 KiB | 526.6 KiB | 0 B |
+| `script/compile` | 1.18 ms | 1.27 ms | 1.85 ms | – | 20305 | 3.1 MiB | 2.0 MiB | 0 B |
+| `game` | 534.6 µs | 796.1 µs | 949.9 µs | 3.2% | 181 | 279.3 KiB | 763.7 KiB | 322 B |
 
 ## What each scenario does
 
@@ -46,6 +47,7 @@ Times depend on the machine, so compare only reports from the same one. On a sha
 | `core/add-remove` | add a component to 10,000 entities, or remove it |
 | `core/spawn` | spawn and despawn 1,000 entities |
 | `core/dump` | `World::dump` with 10,000 entities |
+| `core/write` | the same entities with `World::write_json` |
 | `script/rule` | the same movement as `core/typed`, as a rule |
 | `script/branches` | `let`, `if` and arithmetic for 10,000 entities |
 | `script/waiting` | 10,000 fibers that only wait |
@@ -68,34 +70,34 @@ Average per frame, including the commands the system queued. Systems below 1% ar
 
 | System | Time | Share |
 |---|--:|--:|
-| `spawn` | 158.6 µs | 86.7% |
-| `despawn` | 24.2 µs | 13.3% |
+| `spawn` | 151.9 µs | 86.2% |
+| `despawn` | 24.4 µs | 13.8% |
 
 ### `script/events`
 
 | System | Time | Share |
 |---|--:|--:|
-| `on e` | 581.2 µs | 60.3% |
-| `send` | 382.1 µs | 39.7% |
+| `on e` | 575.0 µs | 60.1% |
+| `send` | 382.1 µs | 39.9% |
 
 ### `script/spawn`
 
 | System | Time | Share |
 |---|--:|--:|
-| `fire` | 201.1 µs | 80.8% |
-| `expire` | 47.7 µs | 19.2% |
+| `fire` | 208.3 µs | 81.2% |
+| `expire` | 48.2 µs | 18.8% |
 
 ### `script/end`
 
 | System | Time | Share |
 |---|--:|--:|
-| `fire` | 305.4 µs | 83.9% |
-| `expire` | 58.5 µs | 16.1% |
+| `fire` | 293.3 µs | 80.0% |
+| `expire` | 73.0 µs | 19.9% |
 
 ### `game`
 
 | System | Time | Share |
 |---|--:|--:|
-| `move` | 309.5 µs | 56.1% |
-| `Turret.aim` | 219.7 µs | 39.8% |
-| `collide` | 16.7 µs | 3.0% |
+| `move` | 316.0 µs | 56.5% |
+| `Turret.aim` | 220.3 µs | 39.4% |
+| `collide` | 16.5 µs | 2.9% |

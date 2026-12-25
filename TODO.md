@@ -4,10 +4,6 @@ Planned work and known problems. The most useful items come first in each sectio
 
 Measurements come from [docs/benchmarks.md](docs/benchmarks.md) and from Callgrind profiles of the same scenarios. The [README](README.md#benchmarks) explains how to repeat them.
 
-## Performance
-
-- [ ] **Make `World::dump` cheaper.** It uses 50 MiB and about 50 ms for 10,000 entities, and over half of the instructions are spent allocating and freeing memory. Do this before the MCP bridge, which will rely on it. Writing JSON directly to a stream would avoid building it in memory.
-
 ## Features
 
 - [ ] **MCP bridge,** so that external tools can inspect and control a running world. Next planned phase.

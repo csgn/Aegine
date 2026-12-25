@@ -398,6 +398,8 @@ fn main() {
 
 Run a schedule only with the world its scripts were compiled for.
 
+`dump` builds the whole JSON value in memory. For large worlds, use `world.write_json(&mut out)`, which writes the same text directly to a file, a socket or a `Vec<u8>`. `world.write_entities(&entities, &mut out)` writes only the entities you choose.
+
 ## Where to find things
 
 | File | Contents |
@@ -408,7 +410,7 @@ Run a schedule only with the world its scripts were compiled for.
 | `engine-core/src/value.rs` | `Value`, `Schema`, `Reflect`, `EcsError` |
 | `engine-core/src/watch.rs` | Which entities enter and leave a filter |
 | `engine-core/src/schedule.rs`, `command.rs`, `event.rs` | Frame loop, queued changes, events |
-| `engine-core/src/inspect.rs` | `World::dump` |
+| `engine-core/src/inspect.rs` | `World::dump`, `write_json` and `write_entities` |
 | `engine-script/src/lexer.rs`, `parser.rs`, `check.rs` | Script front end |
 | `engine-script/src/code.rs`, `run.rs`, `fiber.rs` | Script execution |
 | `engine-script/src/near.rs` | Search by distance |
