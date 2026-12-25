@@ -714,6 +714,15 @@ mod tests {
     }
 
     #[test]
+    fn the_description_mentions_every_word() {
+        let is_other = |c: char| !c.is_alphanumeric();
+        let words: Vec<&str> = crate::LANGUAGE.split(is_other).collect();
+        for word in RESERVED {
+            assert!(words.contains(&word), "{word}");
+        }
+    }
+
+    #[test]
     fn precedence_and_associativity() {
         for (src, want) in [
             ("1 + 2 * 3", "(1 + (2 * 3))"),

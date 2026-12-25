@@ -19,11 +19,14 @@ use engine_core::{ComponentId, FieldDef, Schema, Value, World};
 
 pub use diagnostic::{Diagnostic, Pos};
 pub use file::{FileError, ScriptFile};
-pub use live::{load, LoadError};
+pub use live::{check_script, load, LoadError};
 pub use run::{
     runtime_errors, Program, RuntimeError, RuntimeErrorKind, MAX_ENTITIES, MAX_FRAME_COMMANDS,
     MAX_FRAME_STEPS, MAX_PENDING_ENDS, MAX_PENDING_EVENTS, MAX_STEPS,
 };
+
+/// A description of the language with examples, in Markdown.
+pub const LANGUAGE: &str = include_str!("../LANGUAGE.md");
 
 /// Compiles a script and registers its components in `world`. Components the
 /// script uses but does not declare must already be registered. On error the

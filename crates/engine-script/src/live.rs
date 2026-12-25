@@ -72,6 +72,18 @@ struct LiveScript {
     rules: Vec<LiveRule>,
 }
 
+impl LiveScript {
+    fn new(name: &str, index: u32) -> LiveScript {
+        LiveScript {
+            name: name.to_owned(),
+            index,
+            running: None,
+            latest: Source::new(""),
+            rules: Vec::new(),
+        }
+    }
+}
+
 /// One version of a script. It is parsed only once, although each load can check
 /// it many times.
 struct Source {
@@ -163,6 +175,15 @@ pub fn load(
     result
 }
 
+/// Finds the errors that `load` would find with the same arguments, but loads
+/// nothing.
+pub fn check_script(name: &str, src: &str, world: &mut World) -> Result<(), Vec<LoadError>> {
+    let mut state = std::mem::take(compiled(world));
+    let result = state.check_script(name, src, world);
+    *compiled(world) = state;
+    result
+}
+
 /// Which source of each script to run, in the order of `Live::scripts`. `None`
 /// leaves the script out.
 type Sources = Vec<Option<Rc<Source>>>;
@@ -178,13 +199,7 @@ impl Compiled {
         let known = self.live.scripts.iter().position(|s| s.name == name);
         let loaded = known.unwrap_or_else(|| {
             let index = self.new_script();
-            self.live.scripts.push(LiveScript {
-                name: name.to_owned(),
-                index,
-                running: None,
-                latest: Source::new(""),
-                rules: Vec::new(),
-            });
+            self.live.scripts.push(LiveScript::new(name, index));
             // Takes its place in the order, even if it has errors for now.
             schedule.set_group(&group(name), Vec::new());
             self.live.scripts.len() - 1
@@ -196,6 +211,23 @@ impl Compiled {
             self.replace(sources, world, schedule);
         }
         Ok(())
+    }
+
+    fn check_script(&mut self, name: &str, src: &str, world: &World) -> Result<(), Vec<LoadError>> {
+        let known = self.live.scripts.iter().position(|s| s.name == name);
+        let checked = known.unwrap_or_else(|| {
+            // Only for the check, so it needs no index of its own.
+            self.live.scripts.push(LiveScript::new(name, u32::MAX));
+            self.live.scripts.len() - 1
+        });
+        let latest = &mut self.live.scripts[checked].latest;
+        let before = std::mem::replace(latest, Source::new(src));
+        let result = self.newest_that_fit(checked, world);
+        self.live.scripts[checked].latest = before;
+        if known.is_none() {
+            self.live.scripts.pop();
+        }
+        result.map(|_| ())
     }
 
     /// Finds sources without errors that include the latest one of the script

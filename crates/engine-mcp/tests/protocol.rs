@@ -207,7 +207,17 @@ fn ids_come_back_unchanged() {
 fn reading_only_hides_the_other_tools() {
     let mut c = Client::new(Access::Read);
     let list = c.request("tools/list", json!({}));
-    assert_eq!(tool_names(&list), ["describe", "query", "get", "errors"]);
+    assert_eq!(
+        tool_names(&list),
+        [
+            "describe",
+            "query",
+            "get",
+            "errors",
+            "script_guide",
+            "check_script"
+        ]
+    );
     let tools = list["result"]["tools"].as_array().unwrap();
     let reads = |t: &Json| t["annotations"]["readOnlyHint"] == true;
     assert!(tools.iter().all(reads));
@@ -218,5 +228,5 @@ fn reading_only_hides_the_other_tools() {
 
     let mut c = Client::new(Access::Control);
     let list = c.request("tools/list", json!({}));
-    assert_eq!(tool_names(&list).len(), 11);
+    assert_eq!(tool_names(&list).len(), 13);
 }

@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use engine_core::{ComponentId, EcsError, Entity, Event, Schedule, Schema, Value, World};
 use engine_script::{
-    event_schemas, load, runtime_errors, script_name, script_names, waiting_scripts, RuntimeError,
-    MAX_ENTITIES, MAX_PENDING_EVENTS,
+    check_script, event_schemas, load, runtime_errors, script_name, script_names, waiting_scripts,
+    RuntimeError, LANGUAGE, MAX_ENTITIES, MAX_PENDING_EVENTS,
 };
 use serde_json::{json, Map, Value as Json};
 
@@ -86,6 +86,22 @@ const TOOLS: &[Tool] = &[
             `omitted` tells how many did not fit into the answer.",
         arguments: || (json!({}), &[]),
         run: errors,
+    },
+    Tool {
+        name: "script_guide",
+        access: Access::Read,
+        description: "Explains the script language, with examples. Read it before you write a \
+            script: the language is not like others.",
+        arguments: || (json!({}), &[]),
+        run: |_| Ok(LANGUAGE.to_owned()),
+    },
+    Tool {
+        name: "check_script",
+        access: Access::Read,
+        description: "Finds the errors that `load_script` would find with the same arguments, \
+            but loads nothing. The script has none if `errors` is empty.",
+        arguments: script,
+        run: check,
     },
     Tool {
         name: "spawn",
@@ -172,13 +188,7 @@ const TOOLS: &[Tool] = &[
             their values stay. If it has errors, nothing changes. This does not write any file: \
             if the name is the path of a script file, the version in the file returns when the \
             file is saved again. To remove a script, load an empty one.",
-        arguments: || {
-            let properties = json!({
-                "name": {"type": "string", "minLength": 1},
-                "source": {"type": "string"},
-            });
-            (properties, &["name", "source"])
-        },
+        arguments: script,
         run: load_script,
     },
 ];
@@ -223,6 +233,16 @@ fn components() -> Json {
         "description": "Values by component and field, such as {\"Health\": {\"value\": 50}}. \
             A reference to another entity looks like {\"id\": 3, \"gen\": 0}, or null for none",
     })
+}
+
+fn script() -> (Json, &'static [&'static str]) {
+    let name = "Under the name of a loaded script, it replaces that one. Otherwise it is a new \
+        script, which runs after the others";
+    let properties = json!({
+        "name": {"type": "string", "minLength": 1, "description": name},
+        "source": {"type": "string"},
+    });
+    (properties, &["name", "source"])
 }
 
 /// The tools for one world, and what they need to remember about it.
@@ -661,14 +681,25 @@ fn step(call: &mut Call) -> Answer {
     Ok(answer.to_string())
 }
 
-fn load_script(call: &mut Call) -> Answer {
-    let (name, source) = (
-        call.text("name")?.to_owned(),
-        call.text("source")?.to_owned(),
-    );
+/// The name and the source in the arguments of `script`.
+fn named_source(call: &Call) -> Result<(String, String), String> {
+    let (name, source) = (call.text("name")?, call.text("source")?);
     if name.is_empty() || name.len() > MAX_SCRIPT_NAME {
         return Err(format!("'name' must have 1 to {MAX_SCRIPT_NAME} bytes"));
     }
+    Ok((name.to_owned(), source.to_owned()))
+}
+
+fn check(call: &mut Call) -> Answer {
+    let (name, source) = named_source(call)?;
+    let errors = check_script(&name, &source, call.world).err();
+    let errors = errors.unwrap_or_default().into_iter();
+    let (errors, omitted) = first(errors.map(|e| json!(shorten(&e.to_string(), MAX_FILE_ERRORS))));
+    Ok(json!({"errors": errors, "omitted": omitted}).to_string())
+}
+
+fn load_script(call: &mut Call) -> Answer {
+    let (name, source) = named_source(call)?;
     let scripts = script_names(call.world);
     let known = scripts.contains(&name.as_str()) || waiting_scripts(call.world).contains(&&*name);
     let Err(errors) = load(&name, &source, call.world, call.schedule) else {

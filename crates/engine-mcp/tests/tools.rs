@@ -720,3 +720,36 @@ fn a_new_script_with_errors_leaves_nothing_behind() {
     assert_eq!(world["scripts"], json!(["game", "later"]));
     assert_eq!(world["systems"], json!(["on hit"]));
 }
+
+#[test]
+fn the_script_guide_describes_the_language() {
+    let mut c = Client::new(Access::Read);
+    let answer = c.request(
+        "tools/call",
+        json!({"name": "script_guide", "arguments": {}}),
+    );
+    let text = answer["result"]["content"][0]["text"].as_str().unwrap();
+    assert_eq!(text, engine_script::LANGUAGE);
+}
+
+#[test]
+fn scripts_can_be_checked_without_loading_them() {
+    let mut c = game();
+    let before = (c.call("describe", json!({})), c.w.dump());
+    let mut check = |name: &str, source: &str| {
+        let script = json!({"name": name, "source": source});
+        c.call("check_script", script).unwrap()
+    };
+    let fine = json!({"errors": [], "omitted": 0});
+    assert_eq!(check("new", "rule r for Health { add Dead }"), fine);
+    let wrong = json!({"errors": ["new:1:12: unknown component 'X'"], "omitted": 0});
+    assert_eq!(check("new", "rule r for X {}"), wrong);
+    // Under its own name, a script may declare its components again.
+    assert_eq!(check("game", GAME), fine);
+    assert_ne!(check("new", GAME), fine);
+    let long = check("new", &format!("rule r for {} {{}}", "x".repeat(300_000)));
+    assert!(long.to_string().len() < 70_000);
+    assert_eq!((c.call("describe", json!({})), c.w.dump()), before);
+    let no_name = json!({"name": "", "source": ""});
+    assert!(error(&mut c, "check_script", no_name).contains("name"));
+}

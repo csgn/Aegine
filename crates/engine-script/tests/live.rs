@@ -3,8 +3,8 @@ mod common;
 use common::{id, spawn};
 use engine_core::{Entity, Event, Schedule, Value, World};
 use engine_script::{
-    compile, event_schemas, load, runtime_errors, script_name, script_names, waiting_scripts,
-    FileError, RuntimeErrorKind, ScriptFile,
+    check_script, compile, event_schemas, load, runtime_errors, script_name, script_names,
+    waiting_scripts, FileError, RuntimeErrorKind, ScriptFile,
 };
 
 const DT: f64 = 0.1;
@@ -653,4 +653,52 @@ fn only_scripts_that_run_are_listed() {
     assert_eq!(waiting_scripts(&w), ["b"]);
     load("b", " ", &mut w, &mut s).unwrap();
     assert_eq!(script_names(&w), ["a"]);
+}
+
+#[test]
+fn checking_a_script_changes_nothing() {
+    let (mut w, mut s) = (World::new(), Schedule::default());
+    load("a", "component A { x = 0 }", &mut w, &mut s).unwrap();
+    load("b", "rule r for A { A.x += 1 }", &mut w, &mut s).unwrap();
+    let e = w.spawn();
+    let a = w.registry.id("A").unwrap();
+    w.add(e, a).unwrap();
+    let mut check = |name, src| {
+        let found = check_script(name, src, &mut w);
+        found.map_err(|e| e.iter().map(ToString::to_string).collect::<Vec<_>>())
+    };
+    // A new script comes last, and a known one stays where it is.
+    assert_eq!(
+        check("c", "rule c for A { despawn } component C {}"),
+        Ok(())
+    );
+    let unknown = "c:1:12: unknown component 'B'".to_owned();
+    assert_eq!(check("c", "rule c for B {}"), Err(vec![unknown]));
+    assert_eq!(check("a", "component A { x = 0, y = 0 }"), Ok(()));
+    let in_b = check("a", "component A { y = 0 }").unwrap_err();
+    assert!(in_b[0].starts_with("b:1:18:"), "{in_b:?}");
+    assert_eq!(check("b", "rule").unwrap_err().len(), 1);
+
+    assert_eq!(script_names(&w), ["a", "b"]);
+    assert!(waiting_scripts(&w).is_empty());
+    assert!(w.registry.id("C").is_none());
+    assert_eq!(s.names().collect::<Vec<_>>(), ["r"]);
+    s.step(&mut w, 1.0);
+    assert_eq!(w.get_field(e, a, "x"), Ok(Value::Int(1)));
+    // The check did not take a place in the order.
+    load("d", "component D {}", &mut w, &mut s).unwrap();
+    load("c", "rule c for D {}", &mut w, &mut s).unwrap();
+    assert_eq!(script_names(&w), ["a", "b", "d", "c"]);
+}
+
+#[test]
+fn checking_keeps_scripts_that_wait() {
+    let (mut w, mut s) = (World::new(), Schedule::default());
+    load("a", "component A {}", &mut w, &mut s).unwrap();
+    load("b", "rule r for B {}", &mut w, &mut s).unwrap_err();
+    check_script("b", "", &mut w).unwrap();
+    check_script("a", "component A {} component B {}", &mut w).unwrap();
+    assert_eq!(waiting_scripts(&w), ["b"]);
+    load("a", "component A {} component B {}", &mut w, &mut s).unwrap();
+    assert_eq!(s.names().collect::<Vec<_>>(), ["r"]);
 }
